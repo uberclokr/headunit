@@ -30,6 +30,11 @@ data class SdrState(
     val squelchDb: Float = 8f,              // open threshold, dB ABOVE the noise floor
     val squelchOpen: Boolean = true,        // live gate state (signal present)
     val toneLabel: String? = null,          // detected CTCSS/PL tone (NBFM)
+    val rds: RdsInfo? = null,               // FM station metadata (RDS/RBDS), WBFM only
+    val bwAuto: Boolean = true,             // channel filter follows occupied bandwidth
+    val ifBwHz: Float = 200_000f,           // channel filter width in effect
+    val occupiedHz: Float? = null,          // measured occupied bandwidth at centre
+    val gainTenthsDb: Int? = null,          // tuner gain: null = AGC, else fixed (tenths of dB)
 ) {
     val band: SdrBand get() = SdrBands.byId(bandId)
     /** In-channel signal-to-floor ratio — the number squelch and scan act on. */
@@ -79,6 +84,7 @@ class SdrRepository(
                 val ppm = settings.awaitLoaded().sdrPpm
                 client.setFreqCorrection(ppm)
                 client.setDirectSampling(if (_state.value.freqHz < 24_000_000) 2 else 0)
+                client.setTunerGain(_state.value.gainTenthsDb)
                 client.setFrequency(_state.value.freqHz)
                 _state.value = _state.value.copy(connected = true, ppm = ppm)
                 runLoop()
@@ -127,10 +133,15 @@ class SdrRepository(
         try {
             awaitFrames(2)                                   // flush anything pre-tune
             val search = searchHz(f0, band)
-            val off = measureOffset(averagedRow(6), band, search)
+            val weak = _state.value.snrDb < 12f
+            val off = measureOffset(averagedRow(AUTO_ROWS), band, search)
             if (off == null) {
                 finishAuto("AUTO: no carrier within ±%.0f kHz (%d ppm) of the dial"
                     .format(search / 1000, MAX_PPM))
+                return@launch
+            }
+            if (abs(off) < AUTO_MIN_HZ) {
+                finishAuto("AUTO: Δ %+.0f Hz — already within a bin; nothing to correct".format(off))
                 return@launch
             }
             // Station at +off means the LO is low by off → crystal runs slow
@@ -149,19 +160,21 @@ class SdrRepository(
                 _state.value = _state.value.copy(ppm = newPpm)
             }
             awaitFrames(2)
-            val residual = measureOffset(averagedRow(6), band, search) ?: 0f
-            if (abs(residual) > abs(off) + 500f) {
+            val residual = measureOffset(averagedRow(AUTO_ROWS), band, search) ?: 0f
+            // Diverged = the residual grew by more than the measurement jitter
+            // on a weak signal can explain. A wrong-sign correction doubles Δ.
+            if (abs(residual) > abs(off) + (if (weak) 2000f else 800f)) {
                 // Correction made it worse: sign/ppm assumption failed on this
                 // hardware. Back it out and say so rather than leave it broken.
                 client.setFreqCorrection(s0.ppm)
                 settings.setSdrPpm(s0.ppm)
                 _state.value = _state.value.copy(ppm = s0.ppm)
-                finishAuto("AUTO: correction diverged (%+.1f→%+.1f kHz), reverted"
-                    .format(off / 1000, residual / 1000))
+                finishAuto("AUTO: correction diverged (%+.1f→%+.1f kHz), reverted%s"
+                    .format(off / 1000, residual / 1000, if (weak) " — weak signal, retry on a strong station" else ""))
                 return@launch
             }
-            finishAuto("AUTO: %+.1f kHz → %d ppm, residual %+.0f Hz"
-                .format(off / 1000, newPpm, residual))
+            finishAuto("AUTO: %+.1f kHz → %d ppm, residual %+.0f Hz%s"
+                .format(off / 1000, newPpm, residual, if (weak) " (weak signal — confirm on a strong one)" else ""))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -184,6 +197,7 @@ class SdrRepository(
 
     private suspend fun runLoop() {
         val wbfm = WbfmDemodulator(client.sampleRate)
+        var rds = RdsDecoder()
         var nbfm = NbfmDemodulator(client.sampleRate)
         var am = AmDemodulator(client.sampleRate)
         var same = SameDecoder()
@@ -197,6 +211,7 @@ class SdrRepository(
         var sqOpen = true                    // squelch gate, with hysteresis
         openAudio()
         var n = 0; var accN = 0
+        var tunedHz = _state.value.freqHz
         while (currentCoroutineContext().isActive) {
             if (!client.readFully(chunk, chunk.size)) break
             if (_state.value.bandId != bandId) {     // band switch: fresh demod state
@@ -205,11 +220,25 @@ class SdrRepository(
                 am = AmDemodulator(client.sampleRate)
                 same = SameDecoder()
                 ctcss = CtcssDetector()
-                if (_state.value.toneLabel != null) _state.value = _state.value.copy(toneLabel = null)
+                rds = RdsDecoder()
+                _state.value = _state.value.copy(toneLabel = null, rds = null,
+                    ifBwHz = _state.value.band.bwHz, occupiedHz = null)
+            }
+            if (_state.value.freqHz != tunedHz) {         // retune: station metadata is stale
+                tunedHz = _state.value.freqHz
+                rds = RdsDecoder()
+                if (_state.value.rds != null) _state.value = _state.value.copy(rds = null)
             }
             val band = _state.value.band
+            wbfm.bandwidthHz = _state.value.ifBwHz
+            nbfm.bandwidthHz = _state.value.ifBwHz
             val audio = when (band.demod) {
-                Demod.WBFM -> wbfm.process(chunk, CHUNK_IQ)
+                Demod.WBFM -> wbfm.process(chunk, CHUNK_IQ).also {
+                    rds.feed(wbfm.composite, wbfm.compositeLen)
+                    val r = rds.info
+                    if (r !== _state.value.rds && (r.groups > 0 || r.stereo != (_state.value.rds?.stereo ?: false)))
+                        _state.value = _state.value.copy(rds = r)
+                }
                 Demod.AM -> am.process(chunk, CHUNK_IQ)
                 Demod.NBFM -> nbfm.process(chunk, CHUNK_IQ).also { a ->
                     if (bandId == "wx") same.feed(a)?.let { alert ->  // SAME only on NWR
@@ -253,12 +282,63 @@ class SdrRepository(
                 else _state.value.offsetHz
                 spectrum.value = pub.copyOf()
                 acc.fill(0f); accN = 0
-                _state.value = _state.value.copy(
-                    rssiDb = rssi, noiseDb = noise, squelchOpen = sqOpen, offsetHz = off)
+                // Auto bandwidth: track the occupied bandwidth (EMA) and set the
+                // channel filter to it, clamped to 40–100 % of the band's nominal.
+                val occ = Channel.occupiedBandwidthHz(pub, BIN_HZ)
+                val st = _state.value
+                var bw = st.ifBwHz
+                if (st.bwAuto) {
+                    val target = (occ ?: band.bwHz).coerceIn(band.bwHz * 0.4f, band.bwHz)
+                    bw = bw + 0.25f * (target - bw)
+                }
+                _state.value = st.copy(
+                    rssiDb = rssi, noiseDb = noise, squelchOpen = sqOpen, offsetHz = off,
+                    occupiedHz = occ, ifBwHz = bw)
                 frame.value = frame.value + 1
+                // One-line status every ~2 s: remote diagnostics over a link
+                // too thin for screenshots (`adb logcat -s Helm | grep sdr:`).
+                if (frame.value % STATUS_EVERY == 0L) {
+                    val r = st.rds
+                    android.util.Log.i(TAG, "sdr: %.3f MHz %s rssi=%.0f floor=%.0f snr=%.1f Δ=%s ppm=%d gain=%s bw=%.0fk occ=%s sq=%s rds=%s"
+                        .format(st.freqHz / 1e6, band.id, rssi, noise, rssi - noise,
+                            off?.let { "%+.1fk".format(it / 1000) } ?: "—", st.ppm,
+                            st.gainTenthsDb?.let { "%.1f".format(it / 10f) } ?: "agc", bw / 1000,
+                            occ?.let { "%.0fk".format(it / 1000) } ?: "—", if (sqOpen) "open" else "muted",
+                            r?.let { "${it.callsign ?: "?"}/${it.ps}/g${it.groups}${if (it.stereo) "/ST" else ""}" } ?: "—"))
+                }
             }
         }
         _state.value = _state.value.copy(connected = false)
+    }
+
+    /**
+     * BW chip: AUTO → nominal → 75 % → 50 % → AUTO. Manual widths are for when
+     * the auto estimate is fooled (e.g. an adjacent strong station merging
+     * into the occupied-bandwidth walk).
+     */
+    fun cycleBandwidth() = _state.value.let { s ->
+        val nom = s.band.bwHz
+        _state.value = when {
+            s.bwAuto -> s.copy(bwAuto = false, ifBwHz = nom)
+            s.ifBwHz > nom * 0.85f -> s.copy(ifBwHz = nom * 0.75f)
+            s.ifBwHz > nom * 0.6f -> s.copy(ifBwHz = nom * 0.5f)
+            else -> s.copy(bwAuto = true, ifBwHz = nom)
+        }
+    }
+
+    /** Manual crystal correction (±ppm), persisted; the dial stays nominal. */
+    fun adjustPpm(delta: Int) = _state.value.let { s ->
+        val ppm = (s.ppm + delta).coerceIn(-300, 300)
+        client.setFreqCorrection(ppm)
+        settings.setSdrPpm(ppm)
+        _state.value = s.copy(ppm = ppm)
+    }
+
+    /** GAIN chip: AGC → 20 → 30 → 40 → 49.6 dB → AGC. */
+    fun cycleGain() = _state.value.let { s ->
+        val next = when (s.gainTenthsDb) { null -> 200; 200 -> 300; 300 -> 400; 400 -> 496; else -> null }
+        client.setTunerGain(next)
+        _state.value = s.copy(gainTenthsDb = next)
     }
 
     fun toggleSquelch() =
@@ -272,7 +352,7 @@ class SdrRepository(
     fun setBand(b: SdrBand) {
         if (b.id == _state.value.bandId) return
         lastFreq[_state.value.bandId] = _state.value.freqHz
-        _state.value = _state.value.copy(bandId = b.id, autoResult = null)
+        _state.value = _state.value.copy(bandId = b.id, autoResult = null, ifBwHz = b.bwHz)
         tune(lastFreq[b.id] ?: b.default)
     }
 
@@ -405,6 +485,9 @@ class SdrRepository(
         const val DC_GUARD_BINS = 2        // ±2 kHz around the RTL2832 DC spike
         const val SCAN_SNR_DB = 10f        // station = in-channel power this far above floor
         const val MAX_PPM = 150            // beyond this the "carrier" isn't a crystal error
+        const val AUTO_ROWS = 16           // ~1 s of averaging per AUTO measurement
+        const val STATUS_EVERY = 32L       // status log cadence in rows (~2 s)
+        const val AUTO_MIN_HZ = 600f       // below this Δ is within measurement resolution
         private const val TAG = "Helm"
     }
 }

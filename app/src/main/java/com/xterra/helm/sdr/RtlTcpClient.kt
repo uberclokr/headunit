@@ -45,6 +45,7 @@ class RtlTcpClient(private val host: String = "127.0.0.1", private val port: Int
     fun setSampleRate(sps: Int) { sampleRate = sps; cmd(0x02, sps) }
     fun setGainMode(auto: Boolean) = cmd(0x03, if (auto) 0 else 1)
     fun setGain(tenthsDb: Int) { setGainMode(false); cmd(0x04, tenthsDb) }
+    override fun setTunerGain(tenthsDb: Int?) { if (tenthsDb == null) setGainMode(true) else setGain(tenthsDb) }
 
     /** Blocking read of exactly [n] IQ bytes into [buf]. */
     override fun readFully(buf: ByteArray, n: Int): Boolean {

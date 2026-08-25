@@ -65,6 +65,12 @@ Java_com_xterra_helm_sdr_RtlSdrNative_setTunerGainMode(JNIEnv *env, jclass cls, 
 }
 
 JNIEXPORT jint JNICALL
+Java_com_xterra_helm_sdr_RtlSdrNative_setTunerGain(JNIEnv *env, jclass cls, jlong h, jint tenths)
+{
+    return rtlsdr_set_tuner_gain(DEV(h), (int)tenths);
+}
+
+JNIEXPORT jint JNICALL
 Java_com_xterra_helm_sdr_RtlSdrNative_setAgcMode(JNIEnv *env, jclass cls, jlong h, jint on)
 {
     return rtlsdr_set_agc_mode(DEV(h), on);

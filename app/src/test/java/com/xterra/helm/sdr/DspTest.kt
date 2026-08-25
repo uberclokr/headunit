@@ -79,7 +79,8 @@ class WbfmDemodulatorTest {
         val samples = 3200
         val audio = WbfmDemodulator(rate).process(toneIq(0.0, samples), samples)
         assertEquals(100, audio.size)
-        for (s in audio) assertTrue("|$s| too loud", abs(s.toInt()) < 100)
+        // skip the FIR fill-in transient (channel + audio filters ~12 samples)
+        for (i in 40 until audio.size) assertTrue("|${audio[i]}| too loud", abs(audio[i].toInt()) < 100)
     }
 
     @Test fun `frequency offset maps to dc audio level`() {
@@ -215,5 +216,74 @@ class ChannelTest {
         row[n / 2] = -5f; row[n / 2 + 1] = -20f
         Channel.notchDc(row, 2)
         for (i in n / 2 - 2..n / 2 + 2) assertEquals(-50f, row[i], 1e-4f)
+    }
+}
+
+class FilterTest {
+    private val rate = 1_024_000
+
+    /** FM-modulate a composite signal into unsigned IQ bytes. */
+    private fun fmIq(samples: Int, devHz: Double, comp: (Double) -> Double): ByteArray {
+        val iq = ByteArray(2 * samples); var ph = 0.0
+        for (i in 0 until samples) {
+            val t = i.toDouble() / rate
+            ph += 2 * PI * devHz * comp(t) / rate
+            iq[2 * i] = (127.5 + 100.0 * cos(ph)).roundToInt().toByte()
+            iq[2 * i + 1] = (127.5 + 100.0 * sin(ph)).roundToInt().toByte()
+        }
+        return iq
+    }
+
+    private fun rms(a: ShortArray, from: Int): Double {
+        var s = 0.0; for (i in from until a.size) s += a[i].toDouble() * a[i]; return sqrt(s / (a.size - from))
+    }
+
+    @Test fun `wbfm passes 1 kHz audio but rejects the 19 kHz pilot`() {
+        val n = 65_536
+        val d = WbfmDemodulator(rate)
+        val audio = d.process(fmIq(n, 75_000.0) { t -> 0.4 * sin(2 * PI * 1000 * t) }, n)
+        val pilot = WbfmDemodulator(rate).process(fmIq(n, 75_000.0) { t -> 0.4 * sin(2 * PI * 19_000 * t) }, n)
+        val a = rms(audio, 200); val p = rms(pilot, 200)
+        assertTrue("audio=$a pilot=$p", a > 1000 && p < a / 30)   // >30 dB rejection (old boxcar: ~6 dB)
+    }
+
+    @Test fun `wbfm rejects the 38 kHz stereo subcarrier region`() {
+        val n = 65_536
+        val sub = WbfmDemodulator(rate).process(fmIq(n, 75_000.0) { t -> 0.4 * sin(2 * PI * 38_000 * t) }, n)
+        val ref = WbfmDemodulator(rate).process(fmIq(n, 75_000.0) { t -> 0.4 * sin(2 * PI * 1000 * t) }, n)
+        assertTrue(rms(sub, 200) < rms(ref, 200) / 30)
+    }
+
+    @Test fun `channel filter attenuates an adjacent station`() {
+        // A tone at +200 kHz (next FM channel) must be far weaker after the
+        // 200 kHz channel filter than one at +20 kHz.
+        val n = 32_768
+        fun toneIq(f: Double) = ByteArray(2 * n).also { iq ->
+            for (i in 0 until n) {
+                val ph = 2 * PI * f * i / rate
+                iq[2 * i] = (127.5 + 100 * cos(ph)).roundToInt().toByte()
+                iq[2 * i + 1] = (127.5 + 100 * sin(ph)).roundToInt().toByte()
+            }
+        }
+        // Discriminator output for a CW offset is DC ∝ offset, so compare the
+        // composite power instead (filtered amplitude²).
+        val d1 = WbfmDemodulator(rate); d1.process(toneIq(20_000.0), n)
+        val d2 = WbfmDemodulator(rate); d2.process(toneIq(200_000.0), n)
+        // Composite is phase; use the FIR directly on magnitude via a probe:
+        val h = FirDesign.lowpass(WbfmDemodulator.CH_TAPS, 100_000f, rate.toFloat())
+        fun gain(f: Double): Double {
+            var re = 0.0; var im = 0.0
+            for (k in h.indices) { re += h[k] * cos(2 * PI * f * k / rate); im -= h[k] * sin(2 * PI * f * k / rate) }
+            return sqrt(re * re + im * im)
+        }
+        assertTrue("g20=${gain(20_000.0)} g200=${gain(200_000.0)}", gain(20_000.0) > 0.9 && gain(200_000.0) < 0.3)
+    }
+
+    @Test fun `occupied bandwidth walks out to the signal edges`() {
+        val n = 1024
+        val row = FloatArray(n) { -50f }
+        for (i in n / 2 - 75..n / 2 + 75) row[i] = -30f
+        assertEquals(150_000f, Channel.occupiedBandwidthHz(row, 1000f)!!, 4000f)
+        assertEquals(null, Channel.occupiedBandwidthHz(FloatArray(n) { -50f }, 1000f))
     }
 }

@@ -109,6 +109,25 @@ fun SdrWidget() {
                 }
             }
         }
+        // Station metadata (RDS/RBDS) — callsign from PI, PS name, programme
+        // type, stereo pilot, then RadioText. Only WBFM carries it.
+        state.rds?.let { r ->
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                r.callsign?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = HelmColors.Cyan) }
+                if (r.ps.isNotBlank()) Text(r.ps, style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
+                if (r.ptyLabel.isNotEmpty()) Text(r.ptyLabel.uppercase(), style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+                if (r.stereo) Text("ST", style = MaterialTheme.typography.labelSmall, color = HelmColors.Ok)
+                if (r.ta) Text("TA", style = MaterialTheme.typography.labelSmall, color = HelmColors.Alert)
+                Spacer(Modifier.weight(1f))
+                Text(if (r.groups > 0) "RDS %d".format(r.groups) else "RDS —",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (r.groups > 0) HelmColors.Cyan else HelmColors.TextDim)
+            }
+            if (r.rt.isNotBlank()) Text(r.rt, style = MaterialTheme.typography.bodyMedium,
+                color = HelmColors.TextDim, maxLines = 1)
+        }
         Spacer(Modifier.height(8.dp))
 
         // Spectrum + waterfall, with an antenna/TX info button bottom-right.
@@ -131,7 +150,7 @@ fun SdrWidget() {
                     prev = pt
                 }
                 // center-tune reference line + the measured channel window
-                val halfW = band.bwHz / 2f / com.xterra.helm.sdr.SdrRepository.BIN_HZ * wStep
+                val halfW = state.ifBwHz / 2f / com.xterra.helm.sdr.SdrRepository.BIN_HZ * wStep
                 drawRect(HelmColors.AmberDim.copy(alpha = 0.18f),
                     topLeft = Offset(size.width / 2 - halfW, 0f),
                     size = androidx.compose.ui.geometry.Size(halfW * 2, traceH))
@@ -164,6 +183,15 @@ fun SdrWidget() {
             Chip("SQ +${state.squelchDb.toInt()} dB", active = state.squelchOn) { repo.toggleSquelch() }
             Chip("−", false) { repo.adjustSquelch(-2f) }
             Chip("+", false) { repo.adjustSquelch(2f) }
+            // Channel filter width: AUTO tracks the measured occupied bandwidth.
+            Chip(
+                (if (state.bwAuto) "BW·AUTO " else "BW ") + "%.0fk".format(state.ifBwHz / 1000),
+                active = state.bwAuto,
+            ) { repo.cycleBandwidth() }
+            // Tuner gain: AGC or a fixed step. Compare the SNR readout across
+            // steps on a known station — that's the antenna/front-end check.
+            Chip(state.gainTenthsDb?.let { "GAIN %.0f dB".format(it / 10f) } ?: "GAIN·AGC",
+                active = state.gainTenthsDb == null) { repo.cycleGain() }
             Text(
                 when {
                     !state.squelchOn -> "OPEN (squelch off)"
@@ -237,6 +265,12 @@ fun SdrWidget() {
                     listOf(1, 10).filter { it != s }.forEach { f ->
                         Chip("+${f}k", false) { repo.step(f) }
                     }
+                    Spacer(Modifier.width(6.dp))
+                    // Manual crystal correction, for when AUTO has nothing
+                    // strong enough to measure against (or to check its sign).
+                    Text("PPM", style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+                    Chip("−10", false) { repo.adjustPpm(-10) }
+                    Chip("+10", false) { repo.adjustPpm(10) }
                 }
                 Spacer(Modifier.height(8.dp))
             }

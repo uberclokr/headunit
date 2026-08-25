@@ -194,6 +194,42 @@ RTL2832 digital AGC is off (it only rescales noise). Header shows
 `dBFS · SNR`, live `Δ` offset, and the ppm in effect; the trace shades the
 measured channel window and its vertical scale rides the floor (−6…+54 dB).
 
+**Demod chain / bandwidth.** WBFM: 31-tap FIR channel filter at the IF
+width + decimate ×4 → 256 kHz → discriminator → composite → 63-tap 15 kHz
+audio FIR + decimate ×8 → 32 kHz mono → 75 µs de-emphasis. The audio FIR
+was the fix for "garbled on a strong station": the previous boxcar-8 left
+the 19 kHz pilot at −6 dB (aliasing to a 13 kHz whistle) and the 23–53 kHz
+stereo subcarrier at −16 dB (aliasing onto the music), worse the cleaner the
+signal. NBFM gets a 47-tap channel FIR at 32 kHz. **BW chip:** `BW·AUTO`
+tracks the measured occupied bandwidth (`Channel.occupiedBandwidthHz`: walk
+out from centre until 5 bins fall below floor+6 dB; EMA; clamped 40–100 % of
+the band's nominal) so a weak/narrow signal gets a narrower filter and more
+SNR; tapping cycles AUTO → nominal → 75 % → 50 %. The shaded window on the
+trace is the filter in effect.
+
+**RDS / RBDS** (`RdsDecoder`, pure, unit-tested end-to-end on a synthetic
+composite). A PLL locks to the 19 kHz pilot; the 57 kHz subcarrier is its 3rd
+harmonic, demodulated coherently on both I and Q (the spec allows either).
+The RDS bit clock is exactly pilot/16, so sampling once per pilot cycle gives
+16 samples/bit with no clock recovery — only the bit phase (max biphase
+energy). Differential decode → 26-bit blocks by syndrome (`r(x) mod g(x)` ==
+offset word A/B/C/C′/D) → 4-block groups → 0A/0B PS name, 2A/2B RadioText,
+PTY (RBDS table), TP/TA, and PI → US callsign (K/W assignment range). Shown
+under the dial: `KXXX · PS · PTY · ST · RDS n`, RadioText below. Resets on
+retune.
+
+**GAIN chip.** Tuner gain: `GAIN·AGC` (R820T auto) → 20 → 30 → 40 → 49.6 dB
+→ AGC (`IqSource.setTunerGain`; JNI `rtlsdr_set_tuner_gain`, rtl_tcp `0x04`).
+Primarily a front-end diagnostic: read the SNR of a known station at each
+step — a weak local station that gains 10–20 dB at a fixed 40 dB means the
+AGC was starving the tuner; one that doesn't move at any gain means the
+antenna/feed/dongle front end is the problem, not the software.
+
+**PPM ±10.** Manual crystal correction (persisted, dial stays nominal) for
+when AUTO has nothing strong enough to measure against, and to sanity-check
+the sign: +100 ppm at 100.7 MHz must move a station by exactly +10.07 kHz on
+the trace.
+
 **AUTO (crystal correction).** Measures `Δ` over 6 averaged rows, converts it
 to ppm (`−Δ/f`), applies `rtlsdr_set_freq_correction` (USB) / rtl_tcp `0x05`,
 persists it (`HelmSettings.sdrPpm`), re-measures, and reports the residual in

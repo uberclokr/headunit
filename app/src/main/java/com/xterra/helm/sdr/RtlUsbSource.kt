@@ -50,6 +50,12 @@ class RtlUsbSource(private val context: Context) : IqSource {
         if (dev != 0L) RtlSdrNative.setDirectSampling(dev, mode)
     }
 
+    override fun setTunerGain(tenthsDb: Int?) {
+        if (dev == 0L) return
+        if (tenthsDb == null) RtlSdrNative.setTunerGainMode(dev, 0)
+        else { RtlSdrNative.setTunerGainMode(dev, 1); RtlSdrNative.setTunerGain(dev, tenthsDb) }
+    }
+
     override fun setFreqCorrection(ppm: Int) {
         if (dev != 0L) RtlSdrNative.setFreqCorrection(dev, ppm)
     }

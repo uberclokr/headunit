@@ -1,5 +1,6 @@
 package com.xterra.helm.sdr
 
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.log10
@@ -181,52 +182,132 @@ object Channel {
         return (center - c) * binHz
     }
 
+    /**
+     * Occupied bandwidth of whatever is at centre: walk outward from centre
+     * until [gapBins] consecutive bins fall below floor + [aboveDb]; twice the
+     * nearer edge. Null when the centre itself is at the floor. Drives the
+     * auto channel filter — narrowing on a weak/narrow signal buys SNR.
+     */
+    fun occupiedBandwidthHz(row: FloatArray, binHz: Float, aboveDb: Float = 6f, gapBins: Int = 5): Float? {
+        val n = row.size; val c = n / 2
+        val th = floorDb(row) + aboveDb
+        if (row[c] < th && row[c - 3] < th && row[c + 3] < th) return null
+        fun edge(dir: Int): Int {
+            var i = c; var gap = 0; var last = c
+            while (i in 1 until n - 1) {
+                if (row[i] >= th) { gap = 0; last = i } else if (++gap >= gapBins) break
+                i += dir
+            }
+            return abs(last - c)
+        }
+        return 2f * minOf(edge(-1), edge(1)) * binHz
+    }
+
     private fun lin(db: Float): Float = kotlin.math.exp(db * 0.2302585f)
 }
 
+/** Windowed-sinc FIR design (Hamming). Odd [taps]; cutoff in Hz at rate [fs]. */
+object FirDesign {
+    fun lowpass(taps: Int, cutoffHz: Float, fs: Float): FloatArray {
+        val h = FloatArray(taps)
+        val fc = cutoffHz / fs
+        val m = (taps - 1) / 2
+        var sum = 0f
+        for (i in 0 until taps) {
+            val k = i - m
+            val sinc = if (k == 0) 2f * fc else (sin(2.0 * PI * fc * k) / (PI * k)).toFloat()
+            val w = 0.54f - 0.46f * cos(2.0 * PI * i / (taps - 1)).toFloat()
+            h[i] = sinc * w; sum += h[i]
+        }
+        for (i in 0 until taps) h[i] /= sum          // unity DC gain
+        return h
+    }
+}
+
 /**
- * Wideband FM demodulator: complex decimation → quadrature discriminator →
- * mono audio decimation → 75 µs de-emphasis. 1.024 Msps in, 32 kHz audio out.
- * Pure Kotlin runs fine on the RK3588; move to JNI if you add RDS/stereo.
+ * Wideband FM demodulator with a proper channel: 1.024 Msps in → FIR
+ * channel filter + decimate ×4 → 256 kHz complex → quadrature discriminator
+ * → composite baseband (mono 0–15 kHz, 19 kHz pilot, 23–53 kHz stereo
+ * subcarrier, 57 kHz RDS) → 15 kHz FIR audio low-pass + decimate ×8 → 32 kHz
+ * mono → 75 µs de-emphasis.
+ *
+ * The audio low-pass is the fix for "garbled on a strong station": the old
+ * boxcar-8 decimator left the 19 kHz pilot at −6 dB (aliasing to a 13 kHz
+ * whistle) and the stereo subcarrier at −16 dB (aliasing onto the music) —
+ * worse the cleaner the signal. Mono only: the head unit output is mono and
+ * mono is 20 dB better than stereo on weak signals. The composite is kept in
+ * [composite] for the RDS decoder.
  */
 class WbfmDemodulator(inputRate: Int) {
     private val decim1 = inputRate / 256_000          // → 256 kHz complex
     private val audioDecim = 256_000 / AUDIO_RATE     // → 32 kHz audio
+    private val fs1 = inputRate.toFloat()
+
+    // Stage-1 channel filter: designed for [bandwidthHz]; polyphase-evaluated
+    // only at output instants.
+    private var h1 = FirDesign.lowpass(CH_TAPS, 100_000f, fs1)
+    private val hi = FloatArray(CH_TAPS); private val hq = FloatArray(CH_TAPS)   // history (ring)
+    private var hPos = 0; private var d1 = 0
+    // Audio LPF at 256 kHz, 15 kHz cutoff, evaluated every 8th sample.
+    private val h2 = FirDesign.lowpass(AUDIO_TAPS, 15_000f, 256_000f)
+    private val comp = FloatArray(AUDIO_TAPS); private var cPos = 0; private var d2 = 0
     private var lastI = 0f; private var lastQ = 0f
     private var deemph = 0f
     private val alpha = 1f - kotlin.math.exp(-1.0f / (AUDIO_RATE * 75e-6f))
 
+    /** Composite baseband of the last [process] call (rad), [compositeLen] valid. */
+    var composite = FloatArray(0); private set
+    var compositeLen = 0; private set
+
+    var bandwidthHz = 200_000f
+        set(v) { if (kotlin.math.abs(v - field) > 1000f) { field = v; h1 = FirDesign.lowpass(CH_TAPS, v / 2f, fs1) } }
+
     fun process(iq: ByteArray, samples: Int): ShortArray {
         val outLen = samples / decim1 / audioDecim
         val audio = ShortArray(outLen)
-        var ai = 0; var accI = 0f; var accQ = 0f; var d1 = 0
-        var fmAcc = 0f; var d2 = 0
+        val compLen = samples / decim1
+        if (composite.size < compLen) composite = FloatArray(compLen)
+        var ai = 0; var ci = 0
         var i = 0
-        while (i < samples && ai < outLen) {
-            accI += ((iq[2 * i].toInt() and 0xFF) - 127.5f)
-            accQ += ((iq[2 * i + 1].toInt() and 0xFF) - 127.5f)
+        while (i < samples) {
+            hi[hPos] = ((iq[2 * i].toInt() and 0xFF) - 127.5f)
+            hq[hPos] = ((iq[2 * i + 1].toInt() and 0xFF) - 127.5f)
+            hPos = (hPos + 1) % CH_TAPS
             if (++d1 == decim1) {
-                val si = accI / decim1; val sq = accQ / decim1
-                accI = 0f; accQ = 0f; d1 = 0
+                d1 = 0
+                // FIR over the ring (most recent sample = h[0])
+                var si = 0f; var sq = 0f; var p = hPos
+                for (t in 0 until CH_TAPS) {
+                    p = if (p == 0) CH_TAPS - 1 else p - 1
+                    si += hi[p] * h1[t]; sq += hq[p] * h1[t]
+                }
                 // discriminator: angle of s * conj(last)
                 val dr = si * lastI + sq * lastQ
                 val di = sq * lastI - si * lastQ
                 lastI = si; lastQ = sq
-                fmAcc += atan2(di, dr)
+                val ph = atan2(di, dr)
+                if (ci < compLen) composite[ci++] = ph
+                comp[cPos] = ph; cPos = (cPos + 1) % AUDIO_TAPS
                 if (++d2 == audioDecim) {
-                    var s = fmAcc / audioDecim / PI.toFloat() // normalize
-                    fmAcc = 0f; d2 = 0
-                    deemph += alpha * (s - deemph)            // 75 µs de-emphasis
+                    d2 = 0
+                    var a = 0f; var q = cPos
+                    for (t in 0 until AUDIO_TAPS) {
+                        q = if (q == 0) AUDIO_TAPS - 1 else q - 1
+                        a += comp[q] * h2[t]
+                    }
+                    var s = a / PI.toFloat()                      // normalize
+                    deemph += alpha * (s - deemph)                // 75 µs de-emphasis
                     s = deemph
-                    audio[ai++] = (s * 20000f).coerceIn(-32767f, 32767f).toInt().toShort()
+                    if (ai < outLen) audio[ai++] = (s * 20000f).coerceIn(-32767f, 32767f).toInt().toShort()
                 }
             }
             i++
         }
+        compositeLen = ci
         return if (ai == outLen) audio else audio.copyOf(ai)
     }
 
-    /** Rough signal strength for the tuner bar. */
+    /** Rough signal strength for the tuner bar (legacy; the pane uses [Channel]). */
     fun rssiDb(iq: ByteArray, samples: Int): Float {
         var acc = 0f
         var i = 0
@@ -238,18 +319,28 @@ class WbfmDemodulator(inputRate: Int) {
         return 10f * log10(acc / (samples / 16f) + 1e-12f)
     }
 
-    companion object { const val AUDIO_RATE = 32_000 }
+    companion object {
+        const val AUDIO_RATE = 32_000
+        const val CH_TAPS = 31
+        const val AUDIO_TAPS = 63
+    }
 }
 
 /**
- * Narrowband FM (±5 kHz deviation) for NOAA weather radio: one boxcar
- * decimation straight to 32 kHz complex, discriminator, gain to fill the
- * audio range. No de-emphasis — NWR voice is flat and the crude channel
- * filter matters more than fidelity here.
+ * Narrowband FM (±5 kHz deviation) for NOAA/FRS/GMRS/MURS/marine/ham: boxcar
+ * decimation to 32 kHz complex, then a FIR channel filter at [bandwidthHz]
+ * (12.5 kHz default → ±6.25 kHz) before the discriminator so the adjacent
+ * 12.5 kHz channel and wideband noise don't reach the detector, then gain
+ * to fill the audio range. No de-emphasis — NWR voice is flat.
  */
 class NbfmDemodulator(inputRate: Int) {
     private val decim = inputRate / WbfmDemodulator.AUDIO_RATE   // 32 @ 1.024 Msps
     private var lastI = 0f; private var lastQ = 0f
+    private var h = FirDesign.lowpass(TAPS, 6_250f, WbfmDemodulator.AUDIO_RATE.toFloat())
+    private val ri = FloatArray(TAPS); private val rq = FloatArray(TAPS); private var pos = 0
+
+    var bandwidthHz = 12_500f
+        set(v) { if (kotlin.math.abs(v - field) > 200f) { field = v; h = FirDesign.lowpass(TAPS, v / 2f, WbfmDemodulator.AUDIO_RATE.toFloat()) } }
 
     fun process(iq: ByteArray, samples: Int): ShortArray {
         val outLen = samples / decim
@@ -260,8 +351,10 @@ class NbfmDemodulator(inputRate: Int) {
             accI += ((iq[2 * i].toInt() and 0xFF) - 127.5f)
             accQ += ((iq[2 * i + 1].toInt() and 0xFF) - 127.5f)
             if (++d == decim) {
-                val si = accI / decim; val sq = accQ / decim
+                ri[pos] = accI / decim; rq[pos] = accQ / decim; pos = (pos + 1) % TAPS
                 accI = 0f; accQ = 0f; d = 0
+                var si = 0f; var sq = 0f; var p = pos
+                for (t in 0 until TAPS) { p = if (p == 0) TAPS - 1 else p - 1; si += ri[p] * h[t]; sq += rq[p] * h[t] }
                 val dr = si * lastI + sq * lastQ
                 val di = sq * lastI - si * lastQ
                 lastI = si; lastQ = sq
@@ -273,6 +366,8 @@ class NbfmDemodulator(inputRate: Int) {
         }
         return if (ai == outLen) audio else audio.copyOf(ai)
     }
+
+    companion object { const val TAPS = 47 }
 }
 
 /**

@@ -27,6 +27,14 @@ interface IqSource {
      */
     fun setFreqCorrection(ppm: Int) {}
 
+    /**
+     * Tuner gain: null = tuner AGC, else fixed gain in tenths of dB (R820T
+     * steps: 0…496). A hardware diagnostic as much as a control — a weak
+     * local station under "auto" that jumps 20 dB at a fixed 40 dB means
+     * the AGC, not the antenna, was the problem.
+     */
+    fun setTunerGain(tenthsDb: Int?) {}
+
     /** Blocking read of exactly [n] bytes into [buf]; false on stream loss. */
     fun readFully(buf: ByteArray, n: Int): Boolean
     fun close()

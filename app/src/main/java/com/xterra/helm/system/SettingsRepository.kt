@@ -61,6 +61,8 @@ data class HelmSettings(
     // minutes so a forgotten remote-screen session can't drain Starlink 24/7.
     val vncGuard: Boolean = true,
     val vncTimeoutMin: Int = 5,
+    // RTL-SDR crystal correction in ppm, measured by the SDR pane's AUTO.
+    val sdrPpm: Int = 0,
 )
 
 private val Context.dataStore by preferencesDataStore("helm_settings")
@@ -101,6 +103,7 @@ class SettingsRepository(context: Context) {
             starlinkAnchorDay = p[SL_ANCHOR] ?: HelmSettings().starlinkAnchorDay,
             vncGuard = p[VNC_GUARD] ?: HelmSettings().vncGuard,
             vncTimeoutMin = p[VNC_TIMEOUT] ?: HelmSettings().vncTimeoutMin,
+            sdrPpm = p[SDR_PPM] ?: HelmSettings().sdrPpm,
         )
     }
 
@@ -163,6 +166,10 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    fun setSdrPpm(ppm: Int) {
+        scope.launch { ds.edit { it[SDR_PPM] = ppm.coerceIn(-300, 300) } }
+    }
+
     fun setPaneLayout(left: String, right: String, split: Float) {
         scope.launch {
             ds.edit { it[PANE_L] = left; it[PANE_R] = right; it[PANE_SPLIT] = split }
@@ -195,6 +202,7 @@ class SettingsRepository(context: Context) {
         private val SL_ANCHOR = intPreferencesKey("starlink_anchor_day")
         private val VNC_GUARD = booleanPreferencesKey("vnc_guard")
         private val VNC_TIMEOUT = intPreferencesKey("vnc_timeout_min")
+        private val SDR_PPM = intPreferencesKey("sdr_ppm")
         private val ZOOMS = listOf(
             doublePreferencesKey("nav_zoom_1"),
             doublePreferencesKey("nav_zoom_2"),

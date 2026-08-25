@@ -110,3 +110,110 @@ class WbfmDemodulatorTest {
         assertTrue("hi=$hi lo=$lo", hi > lo + 20f)
     }
 }
+
+class ChannelTest {
+    private val n = 1024
+    private val binHz = 1000f
+
+    /**
+     * Complex tone at [offsetBins] from centre over gaussian noise, averaged
+     * over [frames] FFTs the way the run loop publishes rows (16 per row).
+     */
+    private fun toneRow(offsetBins: Int, amp: Double = 1.0, noiseAmp: Double = 0.01,
+                        frames: Int = 16): FloatArray {
+        val rnd = java.util.Random(42)
+        val acc = FloatArray(n); val out = FloatArray(n)
+        repeat(frames) {
+            val iq = ByteArray(2 * n)
+            for (i in 0 until n) {
+                val ph = 2.0 * PI * offsetBins * i / n
+                val re = amp * cos(ph) + noiseAmp * rnd.nextGaussian()
+                val im = amp * sin(ph) + noiseAmp * rnd.nextGaussian()
+                iq[2 * i] = (127.5 + 127.5 * re).roundToInt().coerceIn(0, 255).toByte()
+                iq[2 * i + 1] = (127.5 + 127.5 * im).roundToInt().coerceIn(0, 255).toByte()
+            }
+            Fft.powerDb(iq, n, out)
+            Fft.accumulate(out, acc)
+        }
+        Fft.finishAvg(acc, frames, out)
+        return out
+    }
+
+    @Test fun `full-scale tone reads about 0 dBFS after normalisation`() {
+        val row = toneRow(100)
+        val peak = row.max()
+        assertTrue("peak=$peak", peak > -1.5f && peak < 1.5f)
+    }
+
+    @Test fun `noise floor is well below a tone and display range fits`() {
+        val row = toneRow(100)
+        val floor = Channel.floorDb(row)
+        assertTrue("floor=$floor", floor < -30f)       // the old unnormalised rows sat at +17
+        assertTrue(row.max() - floor > 30f)
+    }
+
+    @Test fun `carrier offset recovers a tone's position`() {
+        val row = toneRow(37)
+        val off = Channel.carrierOffsetHz(row, binHz, searchHz = 100_000f, chanHz = 12_500f)
+        assertEquals(37_000f, off!!, 600f)
+        val neg = Channel.carrierOffsetHz(toneRow(-62), binHz, 100_000f, 12_500f)
+        assertEquals(-62_000f, neg!!, 600f)
+    }
+
+    @Test fun `carrier offset is null on noise alone`() {
+        // Averaged like production (16 FFTs); a single FFT's noise bins can
+        // scatter >6 dB above the median, which is why the threshold is 8 dB
+        // and rows are averaged before anyone acts on them.
+        val row = toneRow(0, amp = 0.0, noiseAmp = 0.05)
+        Channel.notchDc(row, 2)
+        assertEquals(null, Channel.carrierOffsetHz(row, binHz, 100_000f, 200_000f))
+        val single = toneRow(0, amp = 0.0, noiseAmp = 0.05, frames = 1)
+        assertTrue("single-frame noise spread should exceed the averaged",
+            single.max() - Channel.floorDb(single) > row.max() - Channel.floorDb(row))
+    }
+
+    @Test fun `centroid finds the centre of a wide flat-topped signal`() {
+        // Synthetic FM-like spectrum: flat plateau 160 bins wide centred at +23 bins,
+        // 30 dB above a -50 dB floor. Peak bin is ambiguous; centroid must not be.
+        val row = FloatArray(n) { -50f }
+        for (i in n / 2 + 23 - 80..n / 2 + 23 + 80) row[i] = -20f
+        val off = Channel.carrierOffsetHz(row, binHz, 100_000f, 200_000f)
+        assertEquals(23_000f, off!!, 500f)
+    }
+
+    @Test fun `a lone spur does not qualify as a wideband carrier`() {
+        // +12 dB single-bin birdie on a flat floor: fine as an NBFM "carrier"
+        // (12.5 kHz channel), rejected for WBFM (200 kHz must be occupied).
+        val row = FloatArray(n) { -50f }
+        row[n / 2 + 59] = -35f
+        assertEquals(null, Channel.carrierOffsetHz(row, binHz, 100_000f, 200_000f))
+        val nb = Channel.carrierOffsetHz(row, binHz, 100_000f, 12_500f)
+        assertEquals(59_000f, nb!!, 100f)
+    }
+
+    @Test fun `weak wideband signal beats a stronger narrow spur`() {
+        // Real-world case from the truck: 96.1 at ~+10 dB spread over 200 bins
+        // sitting 3 kHz off, plus a +14 dB single-bin RTL birdie 80 kHz out.
+        val row = FloatArray(n) { -50f }
+        for (i in n / 2 + 3 - 90..n / 2 + 3 + 90) row[i] = -40f
+        row[n / 2 - 80] = -36f
+        val off = Channel.carrierOffsetHz(row, binHz, 100_000f, 200_000f)
+        assertEquals(3_000f, off!!, 700f)
+    }
+
+    @Test fun `in-channel power ignores an out-of-channel station`() {
+        val row = toneRow(300)                    // strong tone 300 kHz away
+        val floor = Channel.floorDb(row)
+        val inChan = Channel.powerDb(row, n / 2, 100)   // ±100 kHz at centre
+        assertTrue("snr=${inChan - floor}", inChan - floor < 6f)
+        val there = Channel.powerDb(row, n / 2 + 300, 6)
+        assertTrue(there - floor > 20f)
+    }
+
+    @Test fun `dc notch flattens the centre bins`() {
+        val row = FloatArray(n) { -50f }
+        row[n / 2] = -5f; row[n / 2 + 1] = -20f
+        Channel.notchDc(row, 2)
+        for (i in n / 2 - 2..n / 2 + 2) assertEquals(-50f, row[i], 1e-4f)
+    }
+}

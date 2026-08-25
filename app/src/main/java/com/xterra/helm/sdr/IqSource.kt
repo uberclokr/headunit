@@ -20,6 +20,13 @@ interface IqSource {
      */
     fun setDirectSampling(mode: Int) {}
 
+    /**
+     * Crystal ppm correction (librtlsdr convention, integer ppm). Applied to
+     * the tuner's PLL math so every band lands on-frequency — this is what
+     * AUTO measures and sets; it is NOT a per-station offset. No-op by default.
+     */
+    fun setFreqCorrection(ppm: Int) {}
+
     /** Blocking read of exactly [n] bytes into [buf]; false on stream loss. */
     fun readFully(buf: ByteArray, n: Int): Boolean
     fun close()

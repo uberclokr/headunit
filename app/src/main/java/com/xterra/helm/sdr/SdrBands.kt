@@ -23,7 +23,25 @@ data class SdrBand(
     val stepKhz: Int = 25,             // fine-tune step, continuous bands
     val antenna: String = "",          // ideal antenna type + length (info panel)
     val tx: String = "",               // TX legality/licensing (for a future TX radio)
-)
+) {
+    /**
+     * Occupied bandwidth the receiver measures over (RSSI, squelch, scan,
+     * AUTO centroid). FM broadcast ±100 kHz; NBFM voice 12.5 kHz channels;
+     * AM voice/aviation ~8 kHz.
+     */
+    val bwHz: Float get() = when (demod) {
+        Demod.WBFM -> 200_000f
+        Demod.NBFM -> 12_500f
+        Demod.AM -> 8_000f
+    }
+
+    /** How far AUTO looks for the carrier: half the channel spacing. */
+    val searchHz: Float get() = when {
+        demod == Demod.WBFM -> 100_000f
+        channels.isNotEmpty() -> 12_500f
+        else -> stepKhz * 1000f / 2f
+    }
+}
 
 /** US voice-comms + broadcast band catalog for the RTL-SDR pane. */
 object SdrBands {

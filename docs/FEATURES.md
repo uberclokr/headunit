@@ -161,7 +161,7 @@ live spectrum + waterfall; keep the pipeline generic enough to add decoders
 **Behavior/impl.** `RtlUsbSource` (in-app librtlsdr over the head unit's own
 USB) or `RtlTcpClient` (any LAN dongle) → 16 k IQ chunks → per-band
 demodulator + `Fft.powerDb` (1024-pt Hann) → trace + 90-row ember waterfall.
-Bands (`SdrBands`): **FM** (WBFM, scan + auto-tune), **AM** broadcast (MW via
+Bands (`SdrBands`): **FM** (WBFM, scan + AUTO ppm), **AM** broadcast (MW via
 RTL2832 direct sampling — below the R820T's 24 MHz floor), **AIR** (118–137
 AM), **WX** (NOAA NBFM + SAME/WAT decode), **FRS/GMRS/MURS/MARINE** (NBFM
 channel plans), **CB** (27 MHz AM, ch1–40 with 9·EMG/19·HWY tagged), **2M/70CM**
@@ -175,19 +175,59 @@ wired through the JNI to `rtlsdr_set_direct_sampling`).
 ch19 (27.185), band switching, channel lists, and the AM/direct-sampling path
 all receive without crashing.
 
-**Squelch.** Carrier-power gate (`SdrRepository`): RSSI computed every chunk,
-audio muted below an adjustable threshold (default −20 dB) with 4 dB hysteresis
-so marginal signals don't chatter; SAME still decodes pre-gate. UI shows the
-threshold (±2 dB) and a live SIGNAL/muted dot. Verified on-device on FRS.
+**Measurement model** (`Channel` in `Dsp.kt`, pure + unit-tested). The
+published spectrum row is the linear average of 16 Hann FFTs (~64 ms) in
+**dBFS** (full-scale tone = 0 dB; the unnormalised rows used to sit ~+17 dB
+and saturated the display), with the RTL2832 DC spike notched (±2 kHz). From
+that row: `noiseDb` = median bin (the floor); `rssiDb` = mean power over the
+band's occupied bandwidth at centre (`SdrBand.bwHz`: FM ±100 kHz, NBFM 12.5,
+AM 8); `offsetHz` = position of the signal found by sliding a window of 80 %
+of the channel bandwidth across the search range and scoring each position by
+its *trimmed* mean (top 10 % of bins dropped on wide windows, so the RTL's
+single-bin birdies never score), taking the midpoint of the near-tie plateau,
+then mean-shifting to the spur-clipped power centroid (3 passes); null unless
+the best window is ≥5 dB over the floor. A matched detector like this is what
+finds a weak FM station whose energy is spread over 200 bins with no single
+bin standing out. Squelch and scan act on **SNR = rssi − noise**, so they are
+independent of tuner gain/AGC and blind to anything outside the channel. The
+RTL2832 digital AGC is off (it only rescales noise). Header shows
+`dBFS · SNR`, live `Δ` offset, and the ppm in effect; the trace shades the
+measured channel window and its vertical scale rides the floor (−6…+54 dB).
+
+**AUTO (crystal correction).** Measures `Δ` over 6 averaged rows, converts it
+to ppm (`−Δ/f`), applies `rtlsdr_set_freq_correction` (USB) / rtl_tcp `0x05`,
+persists it (`HelmSettings.sdrPpm`), re-measures, and reports the residual in
+the pane. The dial stays on the nominal frequency — broadcast/channel carriers
+are exact, the dongle is what's off — and every band inherits the fix (a 40 ppm
+error is a whole NBFM channel at 462 MHz). The carrier search is bounded by
+what a crystal can physically be off (±150 ppm → ±14 kHz at 96 MHz), never the
+channel spacing: on a weak station a narrow RTL spur 80 kHz out otherwise
+out-scores the real carrier. AUTO never moves the dial; an implied |ppm| > 150
+is reported as "not a crystal error; use FINE", and a correction that diverges
+on re-measure is reverted with a message. Calibrate on a strong FM broadcast;
+UHF inherits the result. Manual **FINE** row (±1/±10 kHz) for landing off-grid
+carriers by hand — the `Δ` readout shows the residual live.
+
+**Squelch.** SNR gate (`SdrRepository`): in-channel SNR evaluated every chunk
+from the running average, audio muted below an adjustable threshold (default
++8 dB over the floor, 0…40) with 4 dB hysteresis so marginal signals don't
+chatter; SAME still decodes pre-gate. UI shows the threshold (±2 dB) and a live
+SIGNAL/muted dot.
 
 **Tone decode.** `CtcssDetector` — Goertzel bank at the 50 EIA CTCSS tones over
 ~0.2 s windows, dominant-bin detection; the decoded PL tone (e.g. "PL 118.8")
 shows in the squelch row. DCS (134.4-baud digital) is not decoded. Verified
 live on FRS.
 
-**Scan.** `SdrRepository.scan()` — FM does a full 88–108 sweep dropping station
-chips; channel bands hunt their plan and linger on any above-squelch channel
-(retunes + reads the run loop's RSSI — no second IQ reader). SCAN toggle.
+**Scan.** `SdrRepository.scan()` — FM parks the tuner every 800 kHz and judges
+four 200 kHz channels per capture (offsets ±100/±300 kHz, inside the flat
+passband) from a 2-row average: station = in-channel power (±80 kHz, keeps
+HD-Radio sidebands out) ≥10 dB over that capture's floor; adjacent-channel
+pairs keep the stronger when the weaker is >12 dB down. 25 retunes, ~4 s.
+Channel bands hunt their plan and linger on any channel whose SNR is above
+squelch. Every step waits for fresh post-retune spectrum rows (`awaitFrames`)
+instead of a fixed sleep, so no verdict is made on IQ captured before the PLL
+moved. SCAN toggle.
 
 **Antenna/TX info.** ⓘ button at the waterfall's bottom-right pops a per-band
 panel: ideal antenna type + length (from `SdrBand.antenna`), a live λ/4·λ/2 for

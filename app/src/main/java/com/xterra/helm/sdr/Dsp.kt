@@ -6,6 +6,7 @@ import kotlin.math.log10
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.PI
+import kotlin.math.roundToInt
 
 /** Radix-2 in-place FFT. re/im length must be a power of two. */
 object Fft {
@@ -40,21 +41,147 @@ object Fft {
     }
     private fun FloatArray.swap(a: Int, b: Int) { val t = this[a]; this[a] = this[b]; this[b] = t }
 
-    /** Power spectrum in dB, DC-centered, Hann windowed. */
-    fun powerDb(iq: ByteArray, fftSize: Int, out: FloatArray) {
+    /**
+     * Power spectrum in dBFS, DC-centered, Hann windowed, starting at IQ pair
+     * [offset]. Normalised by the window's coherent gain (Σw = N/2) so a
+     * full-scale complex tone reads 0 dBFS wherever it lands; the RTL's noise
+     * floor then sits around −40…−50 dBFS per 1 kHz bin. (Unnormalised, every
+     * bin sat ~+17 dB above the display's ceiling and the waterfall saturated
+     * solid — that was the "can't see the signal" bug.)
+     */
+    fun powerDb(iq: ByteArray, fftSize: Int, out: FloatArray, offset: Int = 0) {
         val re = FloatArray(fftSize); val im = FloatArray(fftSize)
         for (i in 0 until fftSize) {
             val w = 0.5f - 0.5f * cos(2.0 * PI * i / fftSize).toFloat()
-            re[i] = ((iq[2 * i].toInt() and 0xFF) - 127.5f) / 127.5f * w
-            im[i] = ((iq[2 * i + 1].toInt() and 0xFF) - 127.5f) / 127.5f * w
+            val k = 2 * (offset + i)
+            re[i] = ((iq[k].toInt() and 0xFF) - 127.5f) / 127.5f * w
+            im[i] = ((iq[k + 1].toInt() and 0xFF) - 127.5f) / 127.5f * w
         }
         transform(re, im)
+        val norm = 1f / (fftSize * 0.5f * fftSize * 0.5f)
         for (i in 0 until fftSize) {
             val src = (i + fftSize / 2) % fftSize // fft-shift
-            val p = re[src] * re[src] + im[src] * im[src]
+            val p = (re[src] * re[src] + im[src] * im[src]) * norm
             out[i] = 10f * log10(p + 1e-12f)
         }
     }
+
+    /** Accumulate [row] (dB) as linear power into [acc]. Pair with [finishAvg]. */
+    fun accumulate(row: FloatArray, acc: FloatArray) {
+        for (i in row.indices) acc[i] += pow10(row[i] * 0.1f)
+    }
+
+    /** Average [count] accumulated rows back to dB in [out]; clears [acc]. */
+    fun finishAvg(acc: FloatArray, count: Int, out: FloatArray) {
+        finishAvgKeep(acc, count, out); acc.fill(0f)
+    }
+
+    /** As [finishAvg] but leaves [acc] intact (running average, read mid-window). */
+    fun finishAvgKeep(acc: FloatArray, count: Int, out: FloatArray) {
+        val inv = 1f / count
+        for (i in acc.indices) out[i] = 10f * log10(acc[i] * inv + 1e-12f)
+    }
+
+    private fun pow10(x: Float): Float = kotlin.math.exp(x * 2.302585f)
+}
+
+/**
+ * Channel-aware measurements on a DC-centred dB spectrum row. Every receiver
+ * decision (RSSI, squelch, scan detect, auto-tune) goes through here so it's
+ * bandwidth-aware and relative to the noise floor. The old code summed |IQ|²
+ * over the whole 1.024 MHz capture — that number barely moves when you retune
+ * by 10 kHz (the station is still inside the window) and it's flattened by
+ * AGC, which is why auto-tune landed anywhere within ±100 kHz and the FM scan
+ * flagged five slots around every real station.
+ */
+object Channel {
+    /** Noise floor: median bin power (dB). Robust to a station occupying <½ the span. */
+    fun floorDb(row: FloatArray): Float {
+        val s = row.copyOf(); s.sort()
+        return s[s.size / 2]
+    }
+
+    /** Mean linear power (dB) of bins within ±[halfBins] of [centerBin]. */
+    fun powerDb(row: FloatArray, centerBin: Int, halfBins: Int): Float {
+        val lo = (centerBin - halfBins).coerceAtLeast(0)
+        val hi = (centerBin + halfBins).coerceAtMost(row.size - 1)
+        var acc = 0f
+        for (i in lo..hi) acc += lin(row[i])
+        return 10f * log10(acc / (hi - lo + 1) + 1e-12f)
+    }
+
+    /**
+     * Flatten the RTL2832's DC spike in place: bins within ±[guardBins] of
+     * centre are replaced by the mean of their nearest outside neighbours.
+     * Done once per published row so display and measurements share it.
+     */
+    fun notchDc(row: FloatArray, guardBins: Int) {
+        val c = row.size / 2
+        val fill = (row[c - guardBins - 1] + row[c + guardBins + 1]) * 0.5f
+        for (i in c - guardBins..c + guardBins) row[i] = fill
+    }
+
+    /**
+     * Where is the signal, relative to centre? Slides a window of 80 % of the
+     * channel bandwidth across ±[searchHz] and scores each position by its
+     * *trimmed* mean power (top 10 % of bins dropped) — a matched detector for
+     * a flat-topped signal that a narrow RTL spur cannot influence: a weak FM
+     * station spreads over 200 bins and no single bin stands out, while a
+     * +15 dB birdie is one of the bins that gets trimmed. Positions within
+     * 0.1 dB of the best are treated as a tie and their midpoint taken (a
+     * symmetric signal produces a symmetric plateau of scores). The window
+     * then mean-shifts to the power centroid (3 passes) with bin weights
+     * clipped 3 dB above the plateau so spurs can't drag it. Returns null
+     * unless the best window is [minChanSnrDb] over the floor — never "locks"
+     * on noise. (Noise-window means sit ~1.6 dB above the median floor by
+     * construction, so the threshold has that baked in.) Feed it an
+     * *averaged* row.
+     */
+    fun carrierOffsetHz(
+        row: FloatArray, binHz: Float, searchHz: Float, chanHz: Float, minChanSnrDb: Float = 5f,
+    ): Float? {
+        val n = row.size; val c = n / 2
+        val floor = floorDb(row)
+        val half = (0.4f * chanHz / binHz).toInt().coerceAtLeast(1)
+        val search = (searchHz / binHz).toInt().coerceIn(1, c - half - 1)
+        val linRow = FloatArray(n) { lin(row[it]) }
+        val win = FloatArray(2 * half + 1)
+        // Trim only wide windows: in a 161-bin FM window a birdie is one of the
+        // bins dropped; in an 11-bin NBFM window the carrier itself is only a
+        // few bins and trimming would discard it.
+        val keep = if (win.size >= 40) (win.size * 0.9f).toInt() else win.size
+        val score = FloatArray(2 * search + 1)
+        var bestScore = Float.NEGATIVE_INFINITY
+        for (k in score.indices) {
+            val ci = c - search + k
+            System.arraycopy(linRow, ci - half, win, 0, win.size)
+            win.sort()
+            var acc = 0f
+            for (i in 0 until keep) acc += win[i]
+            score[k] = acc / keep
+            if (score[k] > bestScore) bestScore = score[k]
+        }
+        if (10f * log10(bestScore + 1e-12f) < floor + minChanSnrDb) return null
+        val tie = bestScore * 0.977f                 // within 0.1 dB of the best
+        var first = -1; var last = -1
+        for (k in score.indices) if (score[k] >= tie) { if (first < 0) first = k; last = k }
+        var center = c - search + (first + last) / 2f
+        val thresh = lin(floor + 3f)                 // ignore floor bins → no bias toward centre
+        val cap = bestScore * 2f                     // clip spurs 3 dB above the plateau
+        repeat(3) {
+            val ci = center.roundToInt()
+            val lo = (ci - half).coerceAtLeast(0); val hi = (ci + half).coerceAtMost(n - 1)
+            var wsum = 0f; var msum = 0f
+            for (i in lo..hi) {
+                val w = minOf(linRow[i], cap) - thresh
+                if (w > 0f) { wsum += w; msum += w * i }
+            }
+            if (wsum > 0f) center = msum / wsum
+        }
+        return (center - c) * binHz
+    }
+
+    private fun lin(db: Float): Float = kotlin.math.exp(db * 0.2302585f)
 }
 
 /**

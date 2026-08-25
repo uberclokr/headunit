@@ -45,6 +45,14 @@ Java_com_xterra_helm_sdr_RtlSdrNative_setDirectSampling(JNIEnv *env, jclass cls,
 }
 
 JNIEXPORT jint JNICALL
+Java_com_xterra_helm_sdr_RtlSdrNative_setFreqCorrection(JNIEnv *env, jclass cls, jlong h, jint ppm)
+{
+    // librtlsdr returns -2 when ppm is unchanged; that's not an error for us.
+    int r = rtlsdr_set_freq_correction(DEV(h), (int)ppm);
+    return (r == -2) ? 0 : r;
+}
+
+JNIEXPORT jint JNICALL
 Java_com_xterra_helm_sdr_RtlSdrNative_setSampleRate(JNIEnv *env, jclass cls, jlong h, jint sps)
 {
     return rtlsdr_set_sample_rate(DEV(h), (uint32_t)sps);

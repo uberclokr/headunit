@@ -78,25 +78,46 @@ fun SdrWidget() {
 
         // Frequency + signal
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("%.2f".format(state.freqHz / 1e6),
+            Text("%.3f".format(state.freqHz / 1e6),
                 style = MaterialTheme.typography.displayLarge,
                 color = if (state.connected) HelmColors.Amber else HelmColors.TextDim)
             Text(" MHz ${band.label}", style = MaterialTheme.typography.bodyMedium,
                 color = HelmColors.TextDim)
             Spacer(Modifier.weight(1f))
-            Text(
-                when {
-                    state.autoTuning -> "AUTO-TUNING…"
-                    state.connected  -> "RSSI %.0f dB".format(state.rssiDb)
-                    else             -> "NO SDR — check dongle / rtl_tcp"
-                },
-                style = MaterialTheme.typography.labelSmall, color = HelmColors.Cyan)
+            // Live channel measurement: in-channel level, SNR over the floor
+            // (what squelch/scan act on), carrier offset from centre (what
+            // AUTO corrects), and the crystal ppm in effect.
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    when {
+                        state.autoTuning -> "AUTO-TUNING…"
+                        state.connected  -> "%.0f dBFS · SNR %.0f dB".format(state.rssiDb, state.snrDb)
+                        else             -> "NO SDR — check dongle / rtl_tcp"
+                    },
+                    style = MaterialTheme.typography.labelSmall, color = HelmColors.Cyan)
+                if (state.connected) {
+                    val off = state.offsetHz
+                    Text(
+                        (if (off == null) "Δ ——" else "Δ %+.1f kHz".format(off / 1000)) +
+                            "  ·  ${state.ppm} ppm",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            off == null -> HelmColors.TextDim
+                            kotlin.math.abs(off) < 1500f -> HelmColors.Ok
+                            else -> HelmColors.Amber
+                        })
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
 
         // Spectrum + waterfall, with an antenna/TX info button bottom-right.
         Box(Modifier.fillMaxWidth().weight(1f)
             .clip(RoundedCornerShape(10.dp)).background(HelmColors.Glass)) {
+            // Vertical scale rides the measured noise floor (−6 … +54 dB above
+            // it) so the display holds its shape as the tuner AGC moves the
+            // absolute level; the floor sits just above the bottom of the trace.
+            val lo = state.noiseDb - 6f
             Canvas(Modifier.fillMaxSize()) {
                 val n = row.size
                 if (n == 0) return@Canvas
@@ -104,12 +125,16 @@ fun SdrWidget() {
                 val traceH = size.height * 0.35f
                 var prev = Offset(0f, traceH)
                 for (i in 0 until n) {
-                    val v = ((row[i] + 60f) / 60f).coerceIn(0f, 1f)
+                    val v = ((row[i] - lo) / 60f).coerceIn(0f, 1f)
                     val pt = Offset(i * wStep, traceH * (1f - v))
                     drawLine(HelmColors.Cyan, prev, pt, strokeWidth = 1.5f)
                     prev = pt
                 }
-                // center-tune reference line
+                // center-tune reference line + the measured channel window
+                val halfW = band.bwHz / 2f / com.xterra.helm.sdr.SdrRepository.BIN_HZ * wStep
+                drawRect(HelmColors.AmberDim.copy(alpha = 0.18f),
+                    topLeft = Offset(size.width / 2 - halfW, 0f),
+                    size = androidx.compose.ui.geometry.Size(halfW * 2, traceH))
                 drawLine(HelmColors.AmberDim,
                     Offset(size.width / 2, 0f), Offset(size.width / 2, traceH),
                     strokeWidth = 1f)
@@ -118,7 +143,7 @@ fun SdrWidget() {
                 rows.forEachIndexed { r, arr ->
                     val y = traceH + r * rh
                     for (i in 0 until n step 2) {
-                        val v = ((arr[i] + 60f) / 60f).coerceIn(0f, 1f)
+                        val v = ((arr[i] - lo) / 60f).coerceIn(0f, 1f)
                         drawRect(Color(v, v * 0.62f, 0.18f * (1 - v), 1f),
                             topLeft = Offset(i * wStep, y),
                             size = androidx.compose.ui.geometry.Size(wStep * 2, rh + 1f))
@@ -136,7 +161,7 @@ fun SdrWidget() {
         // live dot shows whether the gate is currently open (signal present).
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Chip("SQ ${state.squelchDb.toInt()} dB", active = state.squelchOn) { repo.toggleSquelch() }
+            Chip("SQ +${state.squelchDb.toInt()} dB", active = state.squelchOn) { repo.toggleSquelch() }
             Chip("−", false) { repo.adjustSquelch(-2f) }
             Chip("+", false) { repo.adjustSquelch(2f) }
             Text(
@@ -194,9 +219,29 @@ fun SdrWidget() {
         // Controls: continuous bands get band-scaled tune steps + drift auto-tune;
         // FM (station sweep) and any channel band (channel hunt) get SCAN.
         val canScan = band.id == "fm" || band.channels.isNotEmpty()
+        state.autoResult?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+            Spacer(Modifier.height(6.dp))
+        }
         if (band.continuous || canScan) {
             val s = band.stepKhz
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Fine row: 1 kHz / 10 kHz nudges for landing on an off-grid
+            // carrier by hand (the Δ readout above shows the residual).
+            if (band.continuous) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("FINE", style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+                    listOf(10, 1).filter { it != s }.forEach { f ->
+                        Chip("−${f}k", false) { repo.step(-f) }
+                    }
+                    listOf(1, 10).filter { it != s }.forEach { f ->
+                        Chip("+${f}k", false) { repo.step(f) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 if (band.continuous) {
                     Chip("−${s * 4}k", false) { repo.step(-s * 4) }
                     Chip("−${s}k", false) { repo.step(-s) }

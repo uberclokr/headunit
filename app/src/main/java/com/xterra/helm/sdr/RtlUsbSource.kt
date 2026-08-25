@@ -34,8 +34,11 @@ class RtlUsbSource(private val context: Context) : IqSource {
         if (d == 0L) { c.close(); error("librtlsdr rejected ${dongle.deviceName}") }
         conn = c; dev = d
         RtlSdrNative.setSampleRate(d, sampleRate)
-        RtlSdrNative.setTunerGainMode(d, 0)  // tuner AGC
-        RtlSdrNative.setAgcMode(d, 1)        // RTL2832 digital AGC
+        RtlSdrNative.setTunerGainMode(d, 0)  // tuner (R820T) AGC
+        // RTL2832 digital AGC stays OFF: it just rescales the 8-bit output to
+        // fill the range, so on an empty channel it amplifies noise to look
+        // like signal and hides the true floor from every measurement.
+        RtlSdrNative.setAgcMode(d, 0)
         RtlSdrNative.resetBuffer(d)          // mandatory before first read
     }
 
@@ -45,6 +48,10 @@ class RtlUsbSource(private val context: Context) : IqSource {
 
     override fun setDirectSampling(mode: Int) {
         if (dev != 0L) RtlSdrNative.setDirectSampling(dev, mode)
+    }
+
+    override fun setFreqCorrection(ppm: Int) {
+        if (dev != 0L) RtlSdrNative.setFreqCorrection(dev, ppm)
     }
 
     override fun readFully(buf: ByteArray, n: Int): Boolean {

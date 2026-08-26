@@ -23,6 +23,8 @@ class RtlUsbSource(private val context: Context) : IqSource {
     override var sampleRate = 1_024_000
         private set
     override val connected get() = dev != 0L
+    private var directMode = 0
+    private var gainTenths: Int? = null
 
     override suspend fun open() {
         val um = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -33,8 +35,10 @@ class RtlUsbSource(private val context: Context) : IqSource {
         val d = RtlSdrNative.open(c.fileDescriptor)
         if (d == 0L) { c.close(); error("librtlsdr rejected ${dongle.deviceName}") }
         conn = c; dev = d
-        RtlSdrNative.setSampleRate(d, sampleRate)
-        RtlSdrNative.setTunerGainMode(d, 0)  // tuner (R820T) AGC
+        var r = RtlSdrNative.setSampleRate(d, sampleRate)
+        if (r != 0) android.util.Log.w("HelmRtl", "set_sample_rate failed: $r")
+        r = RtlSdrNative.setTunerGainMode(d, 0)  // tuner (R820T) AGC
+        if (r != 0) android.util.Log.w("HelmRtl", "set_tuner_gain_mode failed: $r")
         // RTL2832 digital AGC stays OFF: it just rescales the 8-bit output to
         // fill the range, so on an empty channel it amplifies noise to look
         // like signal and hides the true floor from every measurement.
@@ -43,15 +47,47 @@ class RtlUsbSource(private val context: Context) : IqSource {
     }
 
     override fun setFrequency(hz: Long) {
-        if (dev != 0L) RtlSdrNative.setFrequency(dev, hz)
+        if (dev == 0L) return
+        val r = RtlSdrNative.setFrequency(dev, hz)
+        // librtlsdr leaves the tuner where it was on failure (dev->freq = 0);
+        // say so loudly — a silent failure here looks like a dead antenna.
+        if (r != 0) android.util.Log.w("HelmRtl", "set_center_freq($hz) failed: $r (device now reports ${RtlSdrNative.getCenterFreq(dev)})")
     }
 
+    override fun setTunerBandwidth(hz: Int) {
+        if (dev == 0L) return
+        val r = RtlSdrNative.setTunerBandwidth(dev, hz)
+        if (r != 0) android.util.Log.w("HelmRtl", "set_tuner_bandwidth($hz) failed: $r")
+    }
+
+    override fun reported(): String? = dev.takeIf { it != 0L }?.let {
+        "dev: freq=%d rate=%d gain=%.1f".format(RtlSdrNative.getCenterFreq(it),
+            RtlSdrNative.getSampleRate(it), RtlSdrNative.getTunerGain(it) / 10f)
+    }
+
+    /**
+     * Only switch when the mode actually changes. librtlsdr's
+     * set_direct_sampling(0) runs r82xx_init — a full register reset to DVB-T
+     * TV defaults (wide IF filter, default LNA/mixer gain state) — and only
+     * re-applies the centre frequency. Calling it on every retune (as the
+     * old tune() did) left the tuner in that reset state: the station still
+     * landed at centre, but far weaker than SDRTouch on the same dongle. When
+     * we do leave direct sampling, re-apply the sample rate (restores the
+     * narrow IF filter + matching RTL2832 IF) and the gain.
+     */
     override fun setDirectSampling(mode: Int) {
-        if (dev != 0L) RtlSdrNative.setDirectSampling(dev, mode)
+        if (dev == 0L || mode == directMode) return
+        RtlSdrNative.setDirectSampling(dev, mode)
+        directMode = mode
+        if (mode == 0) {
+            RtlSdrNative.setSampleRate(dev, sampleRate)
+            setTunerGain(gainTenths)
+        }
     }
 
     override fun setTunerGain(tenthsDb: Int?) {
         if (dev == 0L) return
+        gainTenths = tenthsDb
         if (tenthsDb == null) RtlSdrNative.setTunerGainMode(dev, 0)
         else { RtlSdrNative.setTunerGainMode(dev, 1); RtlSdrNative.setTunerGain(dev, tenthsDb) }
     }

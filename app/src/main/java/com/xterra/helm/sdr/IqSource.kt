@@ -35,6 +35,12 @@ interface IqSource {
      */
     fun setTunerGain(tenthsDb: Int?) {}
 
+    /** Tuner IF filter width in Hz (0 = automatic from the sample rate). */
+    fun setTunerBandwidth(hz: Int) {}
+
+    /** Device-reported "freq=… rate=… gain=…" for diagnostics (null if unsupported). */
+    fun reported(): String? = null
+
     /** Blocking read of exactly [n] bytes into [buf]; false on stream loss. */
     fun readFully(buf: ByteArray, n: Int): Boolean
     fun close()

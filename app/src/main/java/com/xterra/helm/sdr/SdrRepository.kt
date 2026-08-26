@@ -35,6 +35,8 @@ data class SdrState(
     val ifBwHz: Float = 200_000f,           // channel filter width in effect
     val occupiedHz: Float? = null,          // measured occupied bandwidth at centre
     val gainTenthsDb: Int? = null,          // tuner gain: null = AGC, else fixed (tenths of dB)
+    val tunerIfHz: Int = 0,                 // R820T IF filter: 0 = auto from sample rate
+    val forceTcp: Boolean = false,          // bypass the in-app USB driver, use rtl_tcp on localhost
 ) {
     val band: SdrBand get() = SdrBands.byId(bandId)
     /** In-channel signal-to-floor ratio — the number squelch and scan act on. */
@@ -76,25 +78,88 @@ class SdrRepository(
         if (job != null) return
         _state.value = _state.value.copy(running = true)
         job = scope.launch {
-            try {
-                // Local dongle beats the network: in-app driver when present.
-                client = if (RtlUsbSource.donglePresent(context))
-                    RtlUsbSource(context) else RtlTcpClient(host)
-                client.open()
-                val ppm = settings.awaitLoaded().sdrPpm
-                client.setFreqCorrection(ppm)
-                client.setDirectSampling(if (_state.value.freqHz < 24_000_000) 2 else 0)
-                client.setTunerGain(_state.value.gainTenthsDb)
-                client.setFrequency(_state.value.freqHz)
-                _state.value = _state.value.copy(connected = true, ppm = ppm)
-                runLoop()
-            } catch (e: Exception) {
-                android.util.Log.w(TAG, "sdr start failed", e)
+            // Reconnect loop: rtl_tcp servers come and go (Android freezes
+            // their process, USB re-enumerates) — never let a link loss end
+            // the receiver while the user has it switched on.
+            var attempt = 0
+            while (isActive && _state.value.running) {
+                try {
+                    // Local dongle beats the network: in-app driver when present.
+                    client = if (RtlUsbSource.donglePresent(context) && !_state.value.forceTcp)
+                        RtlUsbSource(context) else RtlTcpClient(host)
+                    android.util.Log.i(TAG, "sdr source: ${client.javaClass.simpleName} (attempt ${attempt + 1})")
+                    client.open()
+                    val ppm = settings.awaitLoaded().sdrPpm
+                    client.setFreqCorrection(ppm)
+                    client.setTunerGain(_state.value.gainTenthsDb)
+                    client.setDirectSampling(if (_state.value.freqHz < 24_000_000) 2 else 0)
+                    client.setFrequency(_state.value.freqHz)
+                    _state.value = _state.value.copy(connected = true, ppm = ppm)
+                    attempt = 0
+                    if (java.io.File(SWEEP_TRIGGER).exists()) sweepDiagnostic()
+                    runLoop()                                    // returns on stream loss
+                    android.util.Log.w(TAG, "sdr stream ended; reconnecting")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w(TAG, "sdr start failed (attempt ${attempt + 1}): ${e.message}")
+                }
                 _state.value = _state.value.copy(connected = false)
-                job = null
+                runCatching { client.close() }
+                attempt++
+                delay((2000L * attempt).coerceAtMost(10_000L))
             }
         }
     }
+
+    /**
+     * Frequency-truth diagnostic (adb: `touch /data/local/tmp/helm-sdr-sweep`
+     * before START). Steps the tuner across [SWEEP_LO, SWEEP_HI] and logs the
+     * strongest bin per capture. If the FM broadcast cluster (88–108) shows up
+     * somewhere else on our dial, the driver's PLL/xtal math is off and every
+     * "station" we ever saw was something at a different RF frequency.
+     */
+    private suspend fun sweepDiagnostic() {
+        android.util.Log.i(TAG, "sweep: start ${SWEEP_LO / 1e6}–${SWEEP_HI / 1e6} MHz, ${SWEEP_STEP / 1e3} kHz steps")
+        val buf = ByteArray(CHUNK_IQ * 2)
+        val row = FloatArray(FFT_SIZE); val acc = FloatArray(FFT_SIZE); val avg = FloatArray(FFT_SIZE)
+        var f = SWEEP_LO
+        while (f <= SWEEP_HI && currentCoroutineContext().isActive) {
+            client.setFrequency(f)
+            repeat(3) { client.readFully(buf, buf.size) }         // flush pre-retune data
+            var n = 0
+            repeat(4) {
+                if (client.readFully(buf, buf.size)) {
+                    for (k in 0 until FFTS_PER_CHUNK) {
+                        Fft.powerDb(buf, FFT_SIZE, row, offset = k * (CHUNK_IQ / FFTS_PER_CHUNK)); Fft.accumulate(row, acc); n++
+                    }
+                }
+            }
+            if (n > 0) {
+                Fft.finishAvg(acc, n, avg); Channel.notchDc(avg, DC_GUARD_BINS)
+                val floor = Channel.floorDb(avg)
+                var best = 0; for (i in 1 until FFT_SIZE) if (avg[i] > avg[best]) best = i
+                val chan = Channel.powerDb(avg, best, 80) - floor
+                android.util.Log.i(TAG, "sweep: %.3f MHz floor=%.0f peak=%.0f (+%.0f dB @ %+d kHz) chan80=%.1f dB"
+                    .format(f / 1e6, floor, avg[best], avg[best] - floor, (best - FFT_SIZE / 2), chan))
+            }
+            f += SWEEP_STEP
+        }
+        client.setFrequency(_state.value.freqHz)
+        android.util.Log.i(TAG, "sweep: done")
+    }
+
+    /**
+     * Raw-IQ capture for offline DSP work (adb: `touch /data/local/tmp/helm-iq`
+     * before START). Dumps ~4 s of the exact 8-bit IQ the demod sees to
+     * /data/local/tmp/helm-iq.bin, with a one-line header of the tuned freq /
+     * rate / gain, so the RDS/demod chain can be iterated against real signal
+     * without a device round-trip per attempt.
+     */
+    // App-writable capture dir (adb can read it):
+    //   /storage/emulated/0/Android/data/com.xterra.helm/files/
+    private fun captureDir() = context.getExternalFilesDir(null) ?: context.filesDir
+    private fun captureTrigger() = java.io.File(captureDir(), "helm-iq").path
 
     /** Suspend until [n] more spectrum rows have been published after now. */
     private suspend fun awaitFrames(n: Int) {
@@ -212,8 +277,27 @@ class SdrRepository(
         openAudio()
         var n = 0; var accN = 0
         var tunedHz = _state.value.freqHz
+        var capOut: java.io.OutputStream? = null; var capLeft = 0
         while (currentCoroutineContext().isActive) {
             if (!client.readFully(chunk, chunk.size)) break
+            // Inline IQ capture (adb: `touch <extfiles>/helm-iq` while running):
+            // diverts the raw chunks to a file at the CURRENT frequency, no
+            // stop/start needed. Robust against the flaky link's tap timing.
+            if (capOut == null && (n and 0x3) == 0 && java.io.File(captureTrigger()).exists()) {
+                capOut = runCatching {
+                    java.io.File(captureTrigger()).delete()
+                    java.io.File(captureDir(), "helm-iq.bin").outputStream().buffered().also {
+                        it.write("# freq=${_state.value.freqHz} rate=${client.sampleRate} ppm=${_state.value.ppm}\n".toByteArray())
+                    }
+                }.getOrNull()
+                capLeft = client.sampleRate * 2 * CAP_SECS
+                android.util.Log.i(TAG, "capture: start @ ${_state.value.freqHz} Hz")
+            }
+            capOut?.let { os ->
+                os.write(chunk); capLeft -= chunk.size
+                if (capLeft <= 0) { runCatching { os.close() }; capOut = null
+                    android.util.Log.i(TAG, "capture: done → ${java.io.File(captureDir(), "helm-iq.bin").length()} bytes") }
+            }
             if (_state.value.bandId != bandId) {     // band switch: fresh demod state
                 bandId = _state.value.bandId
                 nbfm = NbfmDemodulator(client.sampleRate)
@@ -288,7 +372,13 @@ class SdrRepository(
                 val st = _state.value
                 var bw = st.ifBwHz
                 if (st.bwAuto) {
-                    val target = (occ ?: band.bwHz).coerceIn(band.bwHz * 0.4f, band.bwHz)
+                    // WBFM must stay wide enough to keep the 19 kHz pilot, the
+                    // 23–53 kHz stereo subcarrier and the 57 kHz RDS subcarrier
+                    // inside the channel filter — narrowing to the mono
+                    // occupied bandwidth (~50–130 kHz) silently kills stereo and
+                    // RDS. Only NBFM voice benefits from tracking occupancy.
+                    val floor = if (band.demod == Demod.WBFM) WBFM_MIN_BW else band.bwHz * 0.4f
+                    val target = (occ ?: band.bwHz).coerceIn(floor, band.bwHz)
                     bw = bw + 0.25f * (target - bw)
                 }
                 _state.value = st.copy(
@@ -299,12 +389,13 @@ class SdrRepository(
                 // too thin for screenshots (`adb logcat -s Helm | grep sdr:`).
                 if (frame.value % STATUS_EVERY == 0L) {
                     val r = st.rds
-                    android.util.Log.i(TAG, "sdr: %.3f MHz %s rssi=%.0f floor=%.0f snr=%.1f Δ=%s ppm=%d gain=%s bw=%.0fk occ=%s sq=%s rds=%s"
+                    android.util.Log.i(TAG, "sdr: %.3f MHz %s rssi=%.0f floor=%.0f snr=%.1f Δ=%s ppm=%d gain=%s bw=%.0fk occ=%s sq=%s rds=%s | %s"
                         .format(st.freqHz / 1e6, band.id, rssi, noise, rssi - noise,
                             off?.let { "%+.1fk".format(it / 1000) } ?: "—", st.ppm,
-                            st.gainTenthsDb?.let { "%.1f".format(it / 10f) } ?: "agc", bw / 1000,
+                            (st.gainTenthsDb?.let { "%.1f".format(it / 10f) } ?: "agc") + "/if" + (st.tunerIfHz / 1000), bw / 1000,
                             occ?.let { "%.0fk".format(it / 1000) } ?: "—", if (sqOpen) "open" else "muted",
-                            r?.let { "${it.callsign ?: "?"}/${it.ps}/g${it.groups}${if (it.stereo) "/ST" else ""}" } ?: "—"))
+                            r?.let { "${it.callsign ?: "?"}/${it.ps}/g${it.groups}${if (it.stereo) "/ST" else ""}" } ?: "—",
+                            client.reported() ?: "dev: n/a"))
                 }
             }
         }
@@ -326,13 +417,28 @@ class SdrRepository(
         }
     }
 
-    /** Manual crystal correction (±ppm), persisted; the dial stays nominal. */
+    /** Manual crystal correction (±ppm), persisted; the dial stays nominal. delta=0 resets. */
     fun adjustPpm(delta: Int) = _state.value.let { s ->
-        val ppm = (s.ppm + delta).coerceIn(-300, 300)
+        val ppm = if (delta == 0) 0 else (s.ppm + delta).coerceIn(-300, 300)
         client.setFreqCorrection(ppm)
         settings.setSdrPpm(ppm)
         _state.value = s.copy(ppm = ppm)
     }
+
+    /**
+     * IF chip: tuner IF filter AUTO (from the sample rate: 1.2 MHz, IF 1.7 MHz)
+     * → 2.5 MHz → 6 MHz (the DVB-T path, IF 3.57 MHz). Diagnostic for the
+     * narrow-filter path of the vendored librtlsdr, which is the one state in
+     * which the dongle has shown nothing at any gain.
+     */
+    fun cycleTunerIf() = _state.value.let { s ->
+        val next = when (s.tunerIfHz) { 0 -> 2_500_000; 2_500_000 -> 6_000_000; else -> 0 }
+        client.setTunerBandwidth(next)
+        _state.value = s.copy(tunerIfHz = next)
+    }
+
+    /** SRC chip: in-app USB driver ↔ rtl_tcp on 127.0.0.1:1234 (takes effect on next START). */
+    fun toggleSource() = _state.value.let { _state.value = it.copy(forceTcp = !it.forceTcp) }
 
     /** GAIN chip: AGC → 20 → 30 → 40 → 49.6 dB → AGC. */
     fun cycleGain() = _state.value.let { s ->
@@ -487,6 +593,10 @@ class SdrRepository(
         const val MAX_PPM = 150            // beyond this the "carrier" isn't a crystal error
         const val AUTO_ROWS = 16           // ~1 s of averaging per AUTO measurement
         const val STATUS_EVERY = 32L       // status log cadence in rows (~2 s)
+        const val SWEEP_TRIGGER = "/data/local/tmp/helm-sdr-sweep"
+        const val SWEEP_LO = 50_000_000L; const val SWEEP_HI = 170_000_000L; const val SWEEP_STEP = 800_000L
+        const val CAP_SECS = 4
+        const val WBFM_MIN_BW = 180_000f   // keep pilot/stereo/RDS subcarriers in-channel
         const val AUTO_MIN_HZ = 600f       // below this Δ is within measurement resolution
         private const val TAG = "Helm"
     }

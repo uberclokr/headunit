@@ -94,3 +94,67 @@ class RdsTest {
         assertEquals("Top 40", info.ptyLabel)
     }
 }
+
+class RdsThroughFmTest {
+    /**
+     * The real path: build an FM composite carrying RDS, FM-modulate it into
+     * 8-bit IQ at 1.024 Msps, then run the actual WbfmDemodulator →
+     * RdsDecoder. Proves the analog recovery (pilot PLL, 57 kHz coherent
+     * demod, biphase timing) end-to-end, independent of any device.
+     */
+    @Test fun `full chain decodes RDS through the FM demodulator`() {
+        val fs = 1_024_000
+        val pi = 0x54A8 + (2 * 676 + 0 * 26 + 17)                 // "WCAR"
+        val ps = "HELM 987"
+        val rt = "XTERRA RECON RADIO"
+        val groups = ArrayList<IntArray>()
+        for (seg in 0 until 4) {
+            val b2 = (0 shl 12) or (1 shl 10) or (9 shl 5) or seg
+            groups += intArrayOf(pi, b2, 0xE0CD, (ps[seg * 2].code shl 8) or ps[seg * 2 + 1].code)
+        }
+        val rtp = rt.padEnd(64, ' ')
+        for (seg in 0 until 6) {
+            val b2 = (2 shl 12) or (1 shl 10) or (9 shl 5) or seg
+            groups += intArrayOf(pi, b2, (rtp[seg*4].code shl 8) or rtp[seg*4+1].code,
+                (rtp[seg*4+2].code shl 8) or rtp[seg*4+3].code)
+        }
+        val offs = intArrayOf(RdsDecoder.OFFSET_A, RdsDecoder.OFFSET_B, RdsDecoder.OFFSET_C, RdsDecoder.OFFSET_D)
+        val bits = ArrayList<Int>()
+        repeat(20) { for (g in groups) for (b in 0 until 4) {
+            val blk = RdsDecoder.encode(g[b], offs[b]); for (i in 25 downTo 0) bits += (blk ushr i) and 1 } }
+        val spb = fs / 1187.5
+        var prev = 0
+        val syms = IntArray(bits.size) { k -> prev = prev xor bits[k]; prev }
+        val n = (bits.size * spb).toInt()
+
+        // FM-modulate composite → IQ. Deviation 75 kHz full-scale.
+        val iq = ByteArray(2 * n); var phase = 0.0
+        for (k in 0 until n) {
+            val t = k.toDouble() / fs
+            val si = (k / spb).toInt()
+            val rds = if (si < syms.size) {
+                val frac = k / spb - si; val bip = if (frac < 0.5) 1.0 else -1.0
+                (if (syms[si] == 1) 1.0 else -1.0) * bip
+            } else 0.0
+            val comp = 0.6 * Math.sin(2 * Math.PI * 3000 * t) +          // mono audio
+                0.08 * Math.sin(2 * Math.PI * 19_000 * t) +              // pilot
+                0.04 * rds * Math.cos(2 * Math.PI * 57_000 * t)          // RDS
+            phase += 2 * Math.PI * 75_000 * comp / fs
+            iq[2 * k] = (127.5 + 90 * Math.cos(phase)).toInt().coerceIn(0, 255).toByte()
+            iq[2 * k + 1] = (127.5 + 90 * Math.sin(phase)).toInt().coerceIn(0, 255).toByte()
+        }
+
+        val wbfm = WbfmDemodulator(fs); wbfm.bandwidthHz = 200_000f
+        val rds = RdsDecoder(256_000)
+        val cp = 16384
+        var o = 0
+        while (o + cp * 2 <= iq.size) { wbfm.process(iq.copyOfRange(o, o + cp * 2), cp); rds.feed(wbfm.composite, wbfm.compositeLen); o += cp * 2 }
+        val info = rds.info
+        println("FMCHAIN: bits=${rds.dbgBits} blocks=${rds.dbgBlocks} groups=${info.groups} pilot=${"%.3f".format(rds.pilotLevel)} call=${info.callsign} PS='${info.ps}' RT='${info.rt}'")
+        assertTrue("stereo pilot not detected", info.stereo)
+        assertTrue("no groups decoded (groups=${info.groups})", info.groups >= 8)
+        assertEquals("WCAR", info.callsign)
+        assertEquals(ps, info.ps)
+        assertEquals(rt, info.rt)
+    }
+}

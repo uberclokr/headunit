@@ -15,5 +15,9 @@ internal object RtlSdrNative {
     external fun setTunerGain(dev: Long, tenthsDb: Int): Int
     external fun setAgcMode(dev: Long, on: Int): Int
     external fun resetBuffer(dev: Long): Int
+    external fun setTunerBandwidth(dev: Long, bw: Int): Int
+    external fun getCenterFreq(dev: Long): Int
+    external fun getSampleRate(dev: Long): Int
+    external fun getTunerGain(dev: Long): Int
     external fun readSync(dev: Long, buf: ByteArray, off: Int, len: Int): Int
 }

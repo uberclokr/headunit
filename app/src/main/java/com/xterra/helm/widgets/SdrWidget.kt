@@ -58,6 +58,11 @@ fun SdrWidget() {
             // TX metadata are ready for a transmit-capable SDR; tapping explains
             // the current status + this band's TX rules. Flip TX_RADIO when the
             // TX hardware + a mic path land, then wire PTT to key the radio.
+            // IQ source: in-app USB driver, or an rtl_tcp server on localhost
+            // (e.g. the "SDR driver" app) — bisects driver vs DSP problems.
+            Chip(if (state.forceTcp) "SRC·TCP" else "SRC·USB", active = state.forceTcp,
+                disabled = state.running) { repo.toggleSource() }
+            Spacer(Modifier.width(8.dp))
             Chip("🎙 PTT", active = false, disabled = !TX_RADIO) { showInfo = true }
             Spacer(Modifier.width(8.dp))
             if (state.running) {
@@ -192,6 +197,8 @@ fun SdrWidget() {
             // steps on a known station — that's the antenna/front-end check.
             Chip(state.gainTenthsDb?.let { "GAIN %.0f dB".format(it / 10f) } ?: "GAIN·AGC",
                 active = state.gainTenthsDb == null) { repo.cycleGain() }
+            Chip(if (state.tunerIfHz == 0) "IF·AUTO" else "IF %.1fM".format(state.tunerIfHz / 1e6),
+                active = state.tunerIfHz == 0) { repo.cycleTunerIf() }
             Text(
                 when {
                     !state.squelchOn -> "OPEN (squelch off)"
@@ -268,7 +275,7 @@ fun SdrWidget() {
                     Spacer(Modifier.width(6.dp))
                     // Manual crystal correction, for when AUTO has nothing
                     // strong enough to measure against (or to check its sign).
-                    Text("PPM", style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+                    Chip("PPM ${state.ppm}", false) { repo.adjustPpm(0) }     // tap = reset to 0
                     Chip("−10", false) { repo.adjustPpm(-10) }
                     Chip("+10", false) { repo.adjustPpm(10) }
                 }

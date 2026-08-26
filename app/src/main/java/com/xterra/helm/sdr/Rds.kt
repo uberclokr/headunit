@@ -76,6 +76,13 @@ class RdsDecoder(private val fs: Int = 256_000) {
     @Volatile var info = RdsInfo(); private set
     private var dirty = false
 
+    // Diagnostics (offline harness): counts to localise a decode failure.
+    var dbgBits = 0L; private set          // symbol-bits pushed
+    var dbgSyncFound = 0L; private set     // times block A syndrome hit (gained sync)
+    var dbgSyncLost = 0L; private set      // times sync dropped on a bad block
+    var dbgBlocks = 0L; private set        // blocks that matched their expected offset
+    var pilotLevel = 0f; private set       // last pilot in-phase estimate
+
     /** Feed [n] composite samples (radians of discriminator output, 256 kHz). */
     fun feed(x: FloatArray, n: Int) {
         for (k in 0 until n) {
@@ -96,6 +103,7 @@ class RdsDecoder(private val fs: Int = 256_000) {
             }
         }
         stereoNow = pilotLvl > PILOT_MIN
+        pilotLevel = pilotLvl
         if (dirty || info.stereo != stereoNow) { publish(); dirty = false }
     }
 
@@ -128,9 +136,9 @@ class RdsDecoder(private val fs: Int = 256_000) {
 
     private fun pushBit(bit: Boolean) {
         shreg = ((shreg shl 1) or (if (bit) 1 else 0)) and 0x3FFFFFF
-        bitsSinceSync++
+        bitsSinceSync++; dbgBits++
         if (!synced) {
-            if (syndrome(shreg) == OFFSET_A) { synced = true; expected = 1; blocks[0] = shreg ushr 10; bitsSinceSync = 0 }
+            if (syndrome(shreg) == OFFSET_A) { synced = true; expected = 1; blocks[0] = shreg ushr 10; bitsSinceSync = 0; dbgSyncFound++ }
             return
         }
         if (bitsSinceSync < 26) return
@@ -142,8 +150,8 @@ class RdsDecoder(private val fs: Int = 256_000) {
             3 -> syn == OFFSET_D
             else -> syn == OFFSET_A
         }
-        if (!ok) { synced = false; expected = 0; return }
-        blocks[expected] = shreg ushr 10
+        if (!ok) { synced = false; expected = 0; dbgSyncLost++; return }
+        blocks[expected] = shreg ushr 10; dbgBlocks++
         expected = (expected + 1) % 4
         if (expected == 0) { goodGroups++; parseGroup(); dirty = true }
     }

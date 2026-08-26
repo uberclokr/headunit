@@ -216,7 +216,23 @@ energy). Differential decode → 26-bit blocks by syndrome (`r(x) mod g(x)` ==
 offset word A/B/C/C′/D) → 4-block groups → 0A/0B PS name, 2A/2B RadioText,
 PTY (RBDS table), TP/TA, and PI → US callsign (K/W assignment range). Shown
 under the dial: `KXXX · PS · PTY · ST · RDS n`, RadioText below. Resets on
-retune.
+retune. Validated three ways: syndrome/offset round-trip, a synthetic
+composite, and the **full FM chain** (FM-modulated composite →
+WbfmDemodulator → RdsDecoder decodes PS + RadioText), so the analog recovery
+— pilot PLL, coherent 57 kHz demod, biphase timing — is proven end-to-end
+offline. A field IQ capture at 98.7 MHz (Newport, strong stereo pilot) showed
+a clean stereo DSB but no 57 kHz subcarrier — that station carries no RDS,
+which the decoder correctly reports as no groups.
+
+**Diagnostics** (field work over a link too thin for screenshots): librtlsdr
+stderr is forwarded to logcat (`lib:` — PLL lock, rate, tuner detect); the
+status line adds device-reported freq/rate/gain; a tuner sweep
+(`touch <extfiles>/helm-sdr-sweep` before START) logs the strongest bin per
+800 kHz step across 50–170 MHz to prove the dial maps to real RF; an inline
+raw-IQ capture (`touch <extfiles>/helm-iq` while running) dumps 4 s of 8-bit
+IQ at the current frequency to `helm-iq.bin` for offline DSP work. `SRC`
+toggles the in-app USB driver vs an rtl_tcp server on localhost; `IF` cycles
+the R820T IF filter; `GAIN` fixes tuner gain.
 
 **GAIN chip.** Tuner gain: `GAIN·AGC` (R820T auto) → 20 → 30 → 40 → 49.6 dB
 → AGC (`IqSource.setTunerGain`; JNI `rtlsdr_set_tuner_gain`, rtl_tcp `0x04`).

@@ -195,7 +195,8 @@ fun SdrWidget() {
             ) { repo.cycleBandwidth() }
             // Tuner gain: AGC or a fixed step. Compare the SNR readout across
             // steps on a known station — that's the antenna/front-end check.
-            Chip(state.gainTenthsDb?.let { "GAIN %.0f dB".format(it / 10f) } ?: "GAIN·AGC",
+            Chip(state.gainTenthsDb?.let { "GAIN %.0f dB".format(it / 10f) }
+                ?: "GAIN·AUTO %.0f".format(state.swGainTenths / 10f),
                 active = state.gainTenthsDb == null) { repo.cycleGain() }
             Chip(if (state.tunerIfHz == 0) "IF·AUTO" else "IF %.1fM".format(state.tunerIfHz / 1e6),
                 active = state.tunerIfHz == 0) { repo.cycleTunerIf() }

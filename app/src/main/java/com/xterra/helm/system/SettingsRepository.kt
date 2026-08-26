@@ -65,7 +65,16 @@ data class HelmSettings(
     val sdrPpm: Int = 0,
 )
 
-private val Context.dataStore by preferencesDataStore("helm_settings")
+// A power cut mid-write tore helm_usage.preferences_pb (2026-08-26) and the
+// resulting InvalidProtocolBufferException crashed the app at every launch.
+// House-battery vehicles lose power without warning: every DataStore must
+// recover from a torn file, not brick the launcher.
+private val Context.dataStore by preferencesDataStore(
+    "helm_settings",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
+        android.util.Log.w("Helm", "helm_settings corrupted — resetting to defaults")
+        androidx.datastore.preferences.core.emptyPreferences()
+    })
 
 /**
  * Single source of truth for user settings. Backed by DataStore so edits

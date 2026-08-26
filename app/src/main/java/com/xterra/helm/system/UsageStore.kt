@@ -6,7 +6,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
 
-private val Context.usageDataStore by preferencesDataStore("helm_usage")
+// See SettingsRepository: survive torn writes from sudden power loss.
+private val Context.usageDataStore by preferencesDataStore(
+    "helm_usage",
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
+        android.util.Log.w("Helm", "helm_usage corrupted — resetting")
+        androidx.datastore.preferences.core.emptyPreferences()
+    })
 
 /**
  * Persisted accumulator STATE — survives reboot so usage isn't lost. The plan

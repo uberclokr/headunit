@@ -234,6 +234,16 @@ IQ at the current frequency to `helm-iq.bin` for offline DSP work. `SRC`
 toggles the in-app USB driver vs an rtl_tcp server on localhost; `IF` cycles
 the R820T IF filter; `GAIN` fixes tuner gain.
 
+**Software AGC** (default). librtlsdr's R820T "auto gain" regulates to the
+tuner's DVB-T detectors with a fixed 26.5 dB VGA and slams the SDR's 8-bit
+ADC into the rails — field captures showed **33–54 % of IQ samples pinned at
+0/255**, which garbles FM audio at healthy-looking SNR, kills RDS, and fakes
+the noise floor. The repository now runs its own AGC: every chunk counts
+clipped samples and tracks the peak; on >0.5 % clipping it steps the tuner
+gain down the R820T table immediately, and after ~0.8 s of ≤−10 dBFS peaks it
+steps up. The status line logs `sw<gain>/clip<pct>` and every `agc:` step.
+The GAIN chip shows `GAIN·AUTO <dB>` and still cycles to fixed 20/30/40/49.6.
+
 **GAIN chip.** Tuner gain: `GAIN·AGC` (R820T auto) → 20 → 30 → 40 → 49.6 dB
 → AGC (`IqSource.setTunerGain`; JNI `rtlsdr_set_tuner_gain`, rtl_tcp `0x04`).
 Primarily a front-end diagnostic: read the SNR of a known station at each

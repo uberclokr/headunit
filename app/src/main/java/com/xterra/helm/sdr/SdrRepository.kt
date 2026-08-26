@@ -34,7 +34,9 @@ data class SdrState(
     val bwAuto: Boolean = true,             // channel filter follows occupied bandwidth
     val ifBwHz: Float = 200_000f,           // channel filter width in effect
     val occupiedHz: Float? = null,          // measured occupied bandwidth at centre
-    val gainTenthsDb: Int? = null,          // tuner gain: null = AGC, else fixed (tenths of dB)
+    val gainTenthsDb: Int? = null,          // tuner gain: null = software AGC, else fixed (tenths of dB)
+    val swGainTenths: Int = 280,            // gain the software AGC currently has applied
+    val clipPct: Float = 0f,                // % of IQ samples pinned at 0/255 (ADC overload)
     val tunerIfHz: Int = 0,                 // R820T IF filter: 0 = auto from sample rate
     val forceTcp: Boolean = false,          // bypass the in-app USB driver, use rtl_tcp on localhost
 ) {
@@ -91,7 +93,7 @@ class SdrRepository(
                     client.open()
                     val ppm = settings.awaitLoaded().sdrPpm
                     client.setFreqCorrection(ppm)
-                    client.setTunerGain(_state.value.gainTenthsDb)
+                    client.setTunerGain(_state.value.gainTenthsDb ?: _state.value.swGainTenths)
                     client.setDirectSampling(if (_state.value.freqHz < 24_000_000) 2 else 0)
                     client.setFrequency(_state.value.freqHz)
                     _state.value = _state.value.copy(connected = true, ppm = ppm)
@@ -278,8 +280,23 @@ class SdrRepository(
         var n = 0; var accN = 0
         var tunedHz = _state.value.freqHz
         var capOut: java.io.OutputStream? = null; var capLeft = 0
+        // Loop-starvation watch: a chunk is ~16 ms of air time. If DSP+write
+        // between reads exceeds that, the dongle FIFO overflows and samples
+        // drop silently — audio garbles while the spectrum still looks fine.
+        var busyNs = 0L; var readNs = 0L; var tookMaxMs = 0f
+        // Software AGC state: librtlsdr's R820T "auto" regulates to the
+        // tuner's DVB-T detectors with a fixed 26.5 dB VGA and happily slams
+        // the 8-bit ADC into the rails (measured 33–54 % of samples pinned at
+        // 0/255 → garbled FM, dead RDS, fake floors). We do it properly:
+        // count clipped samples and peak per chunk, walk the R820T gain table
+        // down fast on clipping, up slowly on headroom.
+        var gi = GAIN_STEPS.indexOfFirst { it >= _state.value.swGainTenths }.coerceAtLeast(0)
+        var agcHold = 0; var lowStreak = 0
+        var clipCnt = 0L; var clipTot = 0L; var peakDev = 0
         while (currentCoroutineContext().isActive) {
+            val t0 = System.nanoTime()
             if (!client.readFully(chunk, chunk.size)) break
+            val t1 = System.nanoTime(); readNs += t1 - t0
             // Inline IQ capture (adb: `touch <extfiles>/helm-iq` while running):
             // diverts the raw chunks to a file at the CURRENT frequency, no
             // stop/start needed. Robust against the flaky link's tap timing.
@@ -292,6 +309,16 @@ class SdrRepository(
                 }.getOrNull()
                 capLeft = client.sampleRate * 2 * CAP_SECS
                 android.util.Log.i(TAG, "capture: start @ ${_state.value.freqHz} Hz")
+            }
+            // Clip/peak measurement (every 16th sample pair — plenty).
+            run {
+                var i = 0
+                while (i < chunk.size) {
+                    val b = chunk[i].toInt() and 0xFF
+                    if (b <= 1 || b >= 254) clipCnt++
+                    val d = kotlin.math.abs(b - 128); if (d > peakDev) peakDev = d
+                    clipTot++; i += 32
+                }
             }
             capOut?.let { os ->
                 os.write(chunk); capLeft -= chunk.size
@@ -360,6 +387,7 @@ class SdrRepository(
             if (pass) track?.write(audio, 0, audio.size)
             else track?.write(silence, 0, audio.size)
 
+            busyNs += System.nanoTime() - t1
             if (++n % CHUNKS_PER_PUBLISH == 0) {
                 val off = if (!_state.value.autoTuning && !_state.value.scanning)
                     measureOffset(pub, band, searchHz(_state.value.freqHz, band))
@@ -368,6 +396,7 @@ class SdrRepository(
                 acc.fill(0f); accN = 0
                 // Auto bandwidth: track the occupied bandwidth (EMA) and set the
                 // channel filter to it, clamped to 40–100 % of the band's nominal.
+                val clipPct = if (clipTot > 0) 100f * clipCnt / clipTot else 0f
                 val occ = Channel.occupiedBandwidthHz(pub, BIN_HZ)
                 val st = _state.value
                 var bw = st.ifBwHz
@@ -383,8 +412,28 @@ class SdrRepository(
                 }
                 _state.value = st.copy(
                     rssiDb = rssi, noiseDb = noise, squelchOpen = sqOpen, offsetHz = off,
-                    occupiedHz = occ, ifBwHz = bw)
+                    occupiedHz = occ, ifBwHz = bw, clipPct = clipPct,
+                    swGainTenths = GAIN_STEPS[gi])
                 frame.value = frame.value + 1
+                if (_state.value.gainTenthsDb == null && client.connected) {
+                    if (agcHold > 0) agcHold--
+                    else if (clipPct > CLIP_MAX_PCT && gi > 0) {
+                        gi--; client.setTunerGain(GAIN_STEPS[gi]); agcHold = 4; lowStreak = 0
+                        android.util.Log.i(TAG, "agc: clip %.1f%% → gain %.1f dB".format(clipPct, GAIN_STEPS[gi] / 10f))
+                    } else if (clipPct < CLIP_RISE_PCT && peakDev < PEAK_HEADROOM && gi < GAIN_STEPS.size - 1) {
+                        // Ride gain up to just below clipping — that's where a
+                        // weak channel gets its best SNR. Peaks near the rails
+                        // or any measurable clipping stop the climb.
+                        if (++lowStreak >= 8) {           // ~0.5 s of clean headroom per step
+                            gi++; client.setTunerGain(GAIN_STEPS[gi]); agcHold = 4; lowStreak = 0
+                            android.util.Log.i(TAG, "agc: headroom (peak %d) → gain %.1f dB".format(peakDev, GAIN_STEPS[gi] / 10f))
+                        }
+                    } else lowStreak = 0
+                }
+                clipCnt = 0; clipTot = 0; peakDev = 0
+                val busyMs = busyNs / 1e6f / CHUNKS_PER_PUBLISH
+                if (busyMs > tookMaxMs) tookMaxMs = busyMs
+                busyNs = 0; readNs = 0
                 // One-line status every ~2 s: remote diagnostics over a link
                 // too thin for screenshots (`adb logcat -s Helm | grep sdr:`).
                 if (frame.value % STATUS_EVERY == 0L) {
@@ -392,10 +441,13 @@ class SdrRepository(
                     android.util.Log.i(TAG, "sdr: %.3f MHz %s rssi=%.0f floor=%.0f snr=%.1f Δ=%s ppm=%d gain=%s bw=%.0fk occ=%s sq=%s rds=%s | %s"
                         .format(st.freqHz / 1e6, band.id, rssi, noise, rssi - noise,
                             off?.let { "%+.1fk".format(it / 1000) } ?: "—", st.ppm,
-                            (st.gainTenthsDb?.let { "%.1f".format(it / 10f) } ?: "agc") + "/if" + (st.tunerIfHz / 1000), bw / 1000,
+                            (st.gainTenthsDb?.let { "%.1f".format(it / 10f) } ?: "sw%.1f".format(GAIN_STEPS[gi] / 10f)) +
+                                "/clip%.1f%%".format(clipPct) + "/if" + (st.tunerIfHz / 1000), bw / 1000,
                             occ?.let { "%.0fk".format(it / 1000) } ?: "—", if (sqOpen) "open" else "muted",
                             r?.let { "${it.callsign ?: "?"}/${it.ps}/g${it.groups}${if (it.stereo) "/ST" else ""}" } ?: "—",
-                            client.reported() ?: "dev: n/a"))
+                            client.reported() ?: "dev: n/a") +
+                        " loop=%.1f/16ms max=%.1f".format(busyMs, tookMaxMs))
+                    tookMaxMs = 0f
                 }
             }
         }
@@ -596,6 +648,12 @@ class SdrRepository(
         const val SWEEP_TRIGGER = "/data/local/tmp/helm-sdr-sweep"
         const val SWEEP_LO = 50_000_000L; const val SWEEP_HI = 170_000_000L; const val SWEEP_STEP = 800_000L
         const val CAP_SECS = 4
+        // R820T gain table (tenths of dB), from librtlsdr r82xx_set_gain.
+        val GAIN_STEPS = intArrayOf(0, 9, 14, 27, 37, 77, 87, 125, 144, 157, 166, 197, 207,
+            229, 254, 280, 297, 328, 338, 364, 372, 386, 402, 421, 434, 439, 445, 480, 496)
+        const val CLIP_MAX_PCT = 0.5f      // step gain down above this
+        const val CLIP_RISE_PCT = 0.05f    // step up only while clipping is essentially zero
+        const val PEAK_HEADROOM = 116      // …and |sample-128| peaks stay off the rails (128)
         const val WBFM_MIN_BW = 180_000f   // keep pilot/stereo/RDS subcarriers in-channel
         const val AUTO_MIN_HZ = 600f       // below this Δ is within measurement resolution
         private const val TAG = "Helm"

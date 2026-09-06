@@ -384,21 +384,24 @@ private fun VolumeGroup() {
     val np by repo.active.collectAsState()
     val hasSession = np.packageName.isNotEmpty()
 
+    // Sized for gloved fingers at arm's length in a moving truck: 60×44 dp
+    // targets (Android minimum is 48 dp; the old 34 dp invited fat-fingering),
+    // 10 dp gaps, filling the dock's otherwise-empty middle.
     Row(
         Modifier.clip(RoundedCornerShape(12.dp))
             .background(HelmColors.Glass.copy(alpha = 0.65f))
             .border(1.dp, HelmColors.PanelEdge, RoundedCornerShape(12.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = 10.dp, vertical = 1.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("VOL", style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
         VolBtn(Icons.Filled.Remove, enabled = true) { bump(false) }
-        Text("%d%%".format(vol), style = MaterialTheme.typography.labelSmall,
-            color = HelmColors.Cyan, modifier = Modifier.widthIn(min = 34.dp))
+        Text("%d%%".format(vol), style = MaterialTheme.typography.bodyMedium,
+            color = HelmColors.Cyan, modifier = Modifier.widthIn(min = 40.dp))
         VolBtn(Icons.Filled.Add, enabled = true) { bump(true) }
 
-        Box(Modifier.width(1.dp).height(26.dp).background(HelmColors.PanelEdge))
+        Box(Modifier.width(1.dp).height(34.dp).background(HelmColors.PanelEdge))
 
         VolBtn(Icons.Filled.SkipPrevious, enabled = hasSession) { repo.prev(np.packageName) }
         VolBtn(if (np.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -419,14 +422,14 @@ private fun VolBtn(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(34.dp).clip(RoundedCornerShape(8.dp))
+        Modifier.size(width = 60.dp, height = 44.dp).clip(RoundedCornerShape(10.dp))
             .background(HelmColors.Panel)
             .clickable(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, null,
             tint = if (enabled) HelmColors.Amber else HelmColors.TextDim.copy(alpha = 0.4f),
-            modifier = Modifier.size(20.dp))
+            modifier = Modifier.size(26.dp))
     }
 }
 

@@ -28,6 +28,7 @@ import java.io.File
  * survive and can later ride the Unraid SCP path for cloud backup.
  */
 class ViofoClips(private val context: Context) {
+    companion object { const val PUBLIC_DIR = "/storage/emulated/0/Movies/Helm" }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     enum class View(val suffix: Char, val label: String) {
@@ -69,8 +70,16 @@ class ViofoClips(private val context: Context) {
     private val _download = MutableStateFlow<DownloadState?>(null)
     val download: StateFlow<DownloadState?> = _download
 
-    val clipsDir: File get() =
-        File(context.getExternalFilesDir(null), "clips").apply { mkdirs() }
+    /**
+     * Public destination: visible to any file manager / gallery / MTP with no
+     * root and it survives an uninstall. (It used to be the app-private
+     * Android/data files dir, which Android 13+ hides from everything.) The
+     * DOWNLOAD still runs through the root shell — that's the VPN-bypass
+     * transport, see refresh() — and the app does its bookkeeping through
+     * root too since it holds no media permissions; end users never need
+     * root to reach the files.
+     */
+    val clipsDir: File get() = File(PUBLIC_DIR)
 
     init { rescanSaved() }
 
@@ -144,6 +153,7 @@ class ViofoClips(private val context: Context) {
         if (_download.value != null) return@launch
         val dest = File(clipsDir, file.name)
         val part = "${dest.absolutePath}.part"
+        RootShell.run("mkdir -p \"$PUBLIC_DIR\"")
         _download.value = DownloadState(file.name, 0)
         // Detached wget writes .part; a marker file signals completion so we
         // can tell "finished" from "stalled" without racing the file size.
@@ -169,16 +179,25 @@ class ViofoClips(private val context: Context) {
             lastSize = cur
         }
         RootShell.run("chmod 0644 \"${dest.absolutePath}\"; rm -f \"$doneMark\"")
-        Log.i("Helm", "clip saved: ${dest.name}")
+        // Index it so gallery/file apps see it immediately.
+        android.media.MediaScannerConnection.scanFile(
+            context, arrayOf(dest.absolutePath), arrayOf("video/mp4"), null)
+        Log.i("Helm", "clip saved: ${dest.absolutePath}")
         rescanSaved()
         _download.value = null
     }
 
     fun deleteLocal(name: String) {
-        File(clipsDir, name).delete(); rescanSaved()
+        RootShell.run("rm -f \"$PUBLIC_DIR/$name\"")
+        android.media.MediaScannerConnection.scanFile(
+            context, arrayOf("$PUBLIC_DIR/$name"), null, null)
+        rescanSaved()
     }
 
     private fun rescanSaved() {
-        _saved.value = clipsDir.listFiles()?.map { it.name }?.toSet() ?: emptySet()
+        scope.launch {
+            _saved.value = RootShell.run("ls \"$PUBLIC_DIR\" 2>/dev/null")
+                ?.lines()?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+        }
     }
 }

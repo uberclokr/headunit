@@ -122,6 +122,16 @@ and VID/PID filter.
 stream loss shows a reconnect state rather than a frozen frame (currently
 freezes — Open); thermal renders and survives USB re-enumeration.
 
+**Clip browser / downloads** (`ViofoClips` + CAM pane RECORDINGS). The
+camera's clip index and the downloads themselves run through the root shell
+(app sockets bind into the VPN tunnel and receive nothing — verified; root
+is exempt). Downloads land in **`/storage/emulated/0/Movies/Helm/`** — a
+public collection any file manager, gallery, or MTP session reads with no
+root (the old app-private `Android/data` location is invisible on
+Android 13+); files are media-scanned on save and survive an uninstall. The
+browser shows a live progress bar (name · bar · %) driven by 1 s size polls
+of the `.part` file, with a stall detector (~45 s no growth → error).
+
 **Open.** Reconnect-on-stall watchdog in RtspView; snapshot button (frame
 grab to /sdcard/Helm/); 2×2 quad view widget; InfiRay raw-frame spot-temp
 readout.
@@ -290,6 +300,18 @@ Channel bands hunt their plan and linger on any channel whose SNR is above
 squelch. Every step waits for fresh post-retune spectrum rows (`awaitFrames`)
 instead of a fixed sleep, so no verdict is made on IQ captured before the PLL
 moved. SCAN toggle.
+
+**Wi-Fi HAL watchdog** (`WifiHalWatchdog`, always-on from `VehicleService`).
+Field event 2026-09-06: the Broadcom vendor HAL hung inside a SoftAp
+`setCountryCode` binder call; the framework's Wi-Fi lock stayed held,
+system_server's binder pool starved, apps mass-ANR'd and Wi-Fi + the VPN
+died — and a warm reboot doesn't clear it (the radio keeps power). The
+watchdog probes `timeout 10 cmd wifi status` through the root shell every
+30 s (out-of-process, so a wedge can't eat app threads); three consecutive
+hangs kill `android.hardware.wifi-service`, which init restarts and whose
+binder-death aborts the stuck calls. 10-min cooldown, 3 recoveries per boot
+then loud logging only. Field rule when the cap is hit: cut power, don't
+warm-reboot.
 
 **Antenna/TX info.** ⓘ button at the waterfall's bottom-right pops a per-band
 panel: ideal antenna type + length (from `SdrBand.antenna`), a live λ/4·λ/2 for

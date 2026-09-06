@@ -179,10 +179,8 @@ class VehicleService : LifecycleService() {
         HelmApp.instance.lora.start()
         HelmApp.instance.nav.start()
         HelmApp.instance.vnc.start()   // caps stale VNC sessions (Starlink guard)
+        WifiHalWatchdog.start()        // un-wedges a hung Wi-Fi vendor HAL
         // Companion-app back end: status API + camera relay, served over WG.
-        ApiServer.start()
-        RtspRelay.start()
-        // Companion-app API + camera relay (VPN-facing, see ApiServer).
         ApiServer.start()
         RtspRelay.start()
         startForegroundService(Intent(this, ReverseOverlayService::class.java))

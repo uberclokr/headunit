@@ -140,11 +140,24 @@ private fun ClipBrowser(onPlay: (String) -> Unit, onDismiss: () -> Unit) {
         }
         dl?.let {
             Spacer(Modifier.height(6.dp))
-            Text(
-                if (it.error != null) "download failed: ${it.error}"
-                else "saving ${it.name} … ${it.pct}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (it.error != null) HelmColors.Alert else HelmColors.Cyan)
+            if (it.error != null) {
+                Text("download failed: ${it.error}",
+                    style = MaterialTheme.typography.labelSmall, color = HelmColors.Alert)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("saving ${it.name}", maxLines = 1,
+                        style = MaterialTheme.typography.labelSmall, color = HelmColors.Cyan)
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { it.pct / 100f },
+                        modifier = Modifier.weight(1f).height(6.dp),
+                        color = HelmColors.Cyan,
+                        trackColor = HelmColors.Panel,
+                    )
+                    Text("${it.pct}%", style = MaterialTheme.typography.labelSmall,
+                        color = HelmColors.Cyan)
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         when {

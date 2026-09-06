@@ -46,13 +46,26 @@ object ApiServer {
         }, "api-server").apply { isDaemon = true }.start()
     }
 
+    /** Byte-accurate header line read: a Reader would buffer past the blank
+     *  line and eat the start of a streamed body (the PTT PCM). */
+    private fun readLine(ins: java.io.InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = ins.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) return sb.toString().trimEnd('\r')
+            sb.append(b.toChar())
+            if (sb.length > 8192) return sb.toString()
+        }
+    }
+
     private fun handle(sock: Socket) {
         sock.soTimeout = 10_000
-        val br = sock.getInputStream().bufferedReader()
-        val reqLine = br.readLine() ?: return
+        val ins = java.io.BufferedInputStream(sock.getInputStream())
+        val reqLine = readLine(ins) ?: return
         var token: String? = null
         while (true) {
-            val l = br.readLine() ?: break; if (l.isEmpty()) break
+            val l = readLine(ins) ?: break; if (l.isEmpty()) break
             if (l.startsWith("X-Helm-Token:", ignoreCase = true))
                 token = l.substringAfter(':').trim()
         }
@@ -74,6 +87,8 @@ object ApiServer {
                 val body = gson.toJson(snapshot()).toByteArray()
                 out.write(head(200, "application/json", body.size)); out.write(body)
             }
+            path.startsWith("/api/ptt") -> handlePtt(sock, ins, out)
+
             path.startsWith("/api/cam/channel") -> {
                 val ch = Regex("""ch=(\d)""").find(path)?.groupValues?.get(1)?.toIntOrNull()
                 if (ch in 0..2) {
@@ -126,6 +141,64 @@ object ApiServer {
             "Connection: close\r\n\r\n").toByteArray()
 
     /** Everything the companion dashboard shows, in one poll. */
+    /**
+     * Push-to-talk downlink: the companion holds a socket open and streams
+     * raw 16 kHz mono 16-bit LE PCM after the headers; we play it on the
+     * speakers until the socket closes (finger off the button). Transient
+     * audio focus ducks/pauses whatever is playing and returns it after.
+     * One talker at a time; a second press gets 409.
+     */
+    private val pttBusy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun handlePtt(sock: Socket, ins: java.io.InputStream, out: java.io.OutputStream) {
+        if (!pttBusy.compareAndSet(false, true)) {
+            val body = """{"error":"busy"}""".toByteArray()
+            out.write(head(409, "application/json", body.size)); out.write(body); out.flush()
+            return
+        }
+        val app = HelmApp.instance
+        val am = app.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        val attrs = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()
+        val focus = android.media.AudioFocusRequest.Builder(
+            android.media.AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(attrs).build()
+        var track: android.media.AudioTrack? = null
+        try {
+            am.requestAudioFocus(focus)
+            val minBuf = android.media.AudioTrack.getMinBufferSize(16_000,
+                android.media.AudioFormat.CHANNEL_OUT_MONO,
+                android.media.AudioFormat.ENCODING_PCM_16BIT)
+            track = android.media.AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(android.media.AudioFormat.Builder()
+                    .setSampleRate(16_000)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT).build())
+                .setBufferSizeInBytes(minBuf * 4)
+                .build().also { it.play() }
+            android.util.Log.i(TAG, "ptt: live")
+            sock.soTimeout = 3_000                    // dead phone → release fast
+            val buf = ByteArray(3200)                 // 100 ms
+            var total = 0L
+            while (true) {
+                val n = try { ins.read(buf) } catch (_: Exception) { -1 }
+                if (n < 0) break
+                if (n > 0) { track.write(buf, 0, n); total += n }
+            }
+            android.util.Log.i(TAG, "ptt: done (${total / 32} ms)")
+            runCatching {
+                val body = """{"ok":true}""".toByteArray()
+                out.write(head(200, "application/json", body.size)); out.write(body); out.flush()
+            }
+        } finally {
+            runCatching { track?.stop(); track?.release() }
+            am.abandonAudioFocusRequest(focus)
+            pttBusy.set(false)
+        }
+    }
+
     private fun snapshot(): Map<String, Any?> {
         val app = HelmApp.instance
         val gps = app.gps.state.value

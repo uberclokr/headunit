@@ -301,6 +301,13 @@ squelch. Every step waits for fresh post-retune spectrum rows (`awaitFrames`)
 instead of a fixed sleep, so no verdict is made on IQ captured before the PLL
 moved. SCAN toggle.
 
+**Companion PTT downlink** (`POST /api/ptt`, token-gated). The phone holds a
+socket open and streams raw 16 kHz mono 16-bit PCM after the headers; the
+head unit plays it on the speakers (transient audio focus — music ducks and
+returns) until the socket closes on button release. One talker at a time
+(409 when busy). Verified end-to-end: a streamed 2 s tone played on the
+truck and logged `ptt: live` / `ptt: done (2000 ms)`.
+
 **Wi-Fi HAL watchdog** (`WifiHalWatchdog`, always-on from `VehicleService`).
 Field event 2026-09-06: the Broadcom vendor HAL hung inside a SoftAp
 `setCountryCode` binder call; the framework's Wi-Fi lock stayed held,

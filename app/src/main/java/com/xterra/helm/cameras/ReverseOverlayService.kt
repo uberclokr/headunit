@@ -62,7 +62,7 @@ class ReverseOverlayService : LifecycleService(), SavedStateRegistryOwner {
                 HelmTheme {
                     val settings = HelmApp.instance.settings.state
                         .collectAsState().value
-                    RtspView(cam.url, lowLatency = true, mirror = settings.revMirror)
+                    CamView(cam.url, lowLatency = true, mirror = settings.revMirror)
                 }
             }
         }

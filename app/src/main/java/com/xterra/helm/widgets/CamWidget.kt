@@ -55,7 +55,8 @@ fun CamWidget() {
             // shares the one WiFi hop with the camera, and a saturated link
             // stalls the 1.4 MB clip-index download.
             showClips -> Box(Modifier.fillMaxSize().background(HelmColors.Glass))
-            link.reachable && cam != null -> RtspView(cam.url, cam.lowLatency, mirror = mirror)
+            link.reachable && cam != null -> com.xterra.helm.cameras.CamView(
+                cam.url, cam.lowLatency, mirror = mirror)
             else -> Text(
                 "camera offline — waiting for helmnet association",
                 style = MaterialTheme.typography.bodyMedium, color = HelmColors.TextDim,

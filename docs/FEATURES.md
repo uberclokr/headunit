@@ -92,8 +92,9 @@ even if Helm's UI isn't foreground; disappears when out of gear.
 **Behavior.** `GpioReverseSensor` polls a sysfs GPIO at 150 ms (reverse-lamp
 12 V → PC817 opto → hat GPIO; wiring in README). `ReverseOverlayService`
 (foreground, SYSTEM_ALERT_WINDOW) collects `VehicleState.reverse` and
-adds/removes a full-screen LibVLC surface on the rear RTSP stream at 150 ms
-network-caching.
+adds/removes a full-screen surface on the rear RTSP stream — since
+2026-12-04 via the low-latency RTSP→MediaCodec path (see §5), with LibVLC
+as automatic fallback.
 
 **Status.** Complete, uncompiled. GPIO pin number is a placeholder
 (`gpio113`) — set per actual hat pinout.
@@ -117,7 +118,23 @@ dockable panes.
 **Behavior/impl.** `CameraRegistry` holds RTSP URLs (static leases assumed;
 paths `/live`, `/live2`, `/live3` must be verified with ffprobe against
 A329 firmware). `RtspView` = LibVLC, TCP, hw decode, 600 ms caching for
-non-critical panes, 150 ms for rear/drone. Thermal = UVC via libausbc;
+non-critical panes, 150 ms for rear/drone.
+
+**Low-latency path (2026-12-04).** `lowLatency` cams no longer go through
+LibVLC: `CamView` routes them to a purpose-built RTSP→MediaCodec pipeline
+(`RtspSession` TCP-interleaved client → `RtpDepacketizer` → MediaCodec with
+`KEY_LOW_LATENCY`, every output frame released to the surface the instant
+it decodes — no clock, no jitter buffer, no A/V sync). This is what the
+Viofo's own app does and why it beat LibVLC by ~200+ ms; measured against
+the truck's A329S (H.264, packetization-mode=1, SPS/PPS in SDP, no audio
+track). LIVE555 gotcha, learned live: PLAY must target the DESCRIBE's
+`Content-Base` (`/000002D5/`), not the request URL (`/live`) — 404
+otherwise. H.265 depacketization included for FPV relays. If the pipeline
+can't handle a stream (no decoder, SDP surprise, 8 failed connects with
+zero frames) the pane falls back to LibVLC for its lifetime — a merely
+asleep camera just shows the reconnect banner. Pure parse layer
+(`Sdp`, `RtpDepacketizer`) is JVM-unit-tested against the camera's real
+SDP (`RtpPipelineTest`). Thermal = UVC via libausbc;
 `ThermalView` is a documented placeholder (`docs/THERMAL.md` has the
 fragment). Thermal is **nested inside the CAM pane** as a THERMAL chip
 alongside REAR/FRONT/CABIN (it's a separate UVC source, so a mode toggle,
@@ -140,9 +157,9 @@ Android 13+); files are media-scanned on save and survive an uninstall. The
 browser shows a live progress bar (name · bar · %) driven by 1 s size polls
 of the `.part` file, with a stall detector (~45 s no growth → error).
 
-**Open.** Reconnect-on-stall watchdog in RtspView; snapshot button (frame
-grab to /sdcard/Helm/); 2×2 quad view widget; InfiRay raw-frame spot-temp
-readout.
+**Open.** Snapshot button (frame grab to /sdcard/Helm/); 2×2 quad view
+widget; InfiRay raw-frame spot-temp readout; glass-to-glass latency
+measurement (two-screen clock test) to put a number on the new path.
 
 ---
 

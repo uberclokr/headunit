@@ -19,6 +19,7 @@ fun WidgetContent(w: Widget) {
         Widget.LORA       -> LoraWidget()
         Widget.SETTINGS   -> SettingsWidget()
         Widget.CAM_REAR   -> CamWidget()
-        Widget.CAM_DRONE  -> cams.byId("drone")?.let { RtspView(it.url, it.lowLatency) }
+        Widget.CAM_DRONE  -> cams.byId("drone")?.let {
+            com.xterra.helm.cameras.CamView(it.url, it.lowLatency) }
     }
 }

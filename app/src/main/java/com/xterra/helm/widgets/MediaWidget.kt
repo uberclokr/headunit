@@ -42,8 +42,19 @@ fun MediaWidget() {
     val np = sessions.firstOrNull { it.packageName == selectedPkg } ?: active
     val ctx = LocalContext.current
 
-    // No live session: offer a launcher grid of every installed audio app.
-    if (sessions.isEmpty()) { MediaLauncher(); return }
+    // ■ STOP flips here explicitly (owner spec 2026-12-04: stop what's
+    // playing, get the app picker, open Plex). Auto-dismissed the moment
+    // something new actually plays, so the transport comes right back.
+    var showLauncher by remember { mutableStateOf(false) }
+    LaunchedEffect(active.packageName, active.playing) {
+        if (active.playing) showLauncher = false
+    }
+
+    // No live session (or operator asked): launcher grid of media apps.
+    if (sessions.isEmpty() || showLauncher) {
+        MediaLauncher(onBack = if (sessions.isEmpty()) null else ({ showLauncher = false }))
+        return
+    }
 
     Box(Modifier.fillMaxSize()) {
         np.art?.let {
@@ -68,6 +79,18 @@ fun MediaWidget() {
                 }
                 if (np.packageName.isNotEmpty()) {
                     Spacer(Modifier.weight(1f))
+                    // Stop playback AND show the app picker — the session may
+                    // linger paused (apps vary on stop()), so the flip is
+                    // explicit state, not inferred from the session list.
+                    Text("■ STOP", style = MaterialTheme.typography.labelSmall,
+                        color = HelmColors.Amber,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .background(HelmColors.Glass.copy(alpha = 0.7f))
+                            .clickable {
+                                repo.stop(np.packageName)
+                                showLauncher = true
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp))
                     // In-app browsing is gated by each app's MediaBrowserService
                     // (all three refuse non-Android-Auto callers), so browse in
                     // the real app — freeform beside Helm.
@@ -105,14 +128,28 @@ fun MediaWidget() {
  * transport view automatically.
  */
 @Composable
-private fun MediaLauncher() {
+private fun MediaLauncher(onBack: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val apps = remember { HelmApp.instance.media.installedMediaApps() }
     Column(Modifier.fillMaxSize().padding(18.dp)) {
-        Text("NOTHING PLAYING", style = MaterialTheme.typography.titleMedium,
-            color = HelmColors.Amber)
-        Text("tap an app to pick something",
-            style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (onBack != null) "MEDIA APPS" else "NOTHING PLAYING",
+                    style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
+                Text("tap an app to pick something",
+                    style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+            }
+            // Reached via ■ STOP with a session still alive: offer the way
+            // back to the transport without having to start anything.
+            if (onBack != null) {
+                Text("← NOW PLAYING", style = MaterialTheme.typography.labelSmall,
+                    color = HelmColors.Cyan,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .background(HelmColors.Glass.copy(alpha = 0.7f))
+                        .clickable { onBack() }
+                        .padding(horizontal = 10.dp, vertical = 6.dp))
+            }
+        }
         Spacer(Modifier.height(16.dp))
         if (apps.isEmpty()) {
             Text("no media apps installed", color = HelmColors.TextDim)

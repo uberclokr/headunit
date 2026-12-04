@@ -223,6 +223,16 @@ it; hands-off entirely when disabled, ECU-offline, or the engine isn't
 running, and base re-derives from the live volume whenever steering
 resumes.
 
+**Stop → picker → Plex (2026-12-04).** The transport view gained a ■ STOP
+chip: hard-stops the session (transportControls.stop(), not pause) and
+flips to the MEDIA APPS picker grid regardless of whether the session
+lingers (apps vary on stop(), so the flip is explicit UI state, auto-
+dismissed the moment something new actually plays; a "← NOW PLAYING"
+chip goes back without starting anything). Plex is pinned onto the
+picker — it ships no MediaBrowserService (verified on-device), so the
+discovery query can't find it. A PLEX chip on the dock also launches it
+fullscreen directly; HOME returns to the dash.
+
 **Open.** Volume routing panel (per-stream AudioManager); Spotify
 playlist browser grid; steering-wheel-button → transport mapping once raw
 CAN exposes SWC frames.

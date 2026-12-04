@@ -92,9 +92,13 @@ class MediaRepository(private val context: Context) {
         val pm = context.packageManager
         val deny = setOf("com.android.bluetooth",
             "com.google.android.googlequicksearchbox")
-        val list = pm.queryIntentServices(
+        // Media apps that ship NO MediaBrowserService, so the query below
+        // can't discover them (verified on-device 2026-12-04: Plex exposes
+        // none). Pinned onto the picker when installed.
+        val pinned = listOf("com.plexapp.android")
+        val list = (pm.queryIntentServices(
             Intent("android.media.browse.MediaBrowserService"), 0)
-            .map { it.serviceInfo.packageName }.distinct()
+            .map { it.serviceInfo.packageName } + pinned).distinct()
             .filter { it !in deny && pm.getLaunchIntentForPackage(it) != null }
             .mapNotNull { pkg ->
                 runCatching {
@@ -123,6 +127,8 @@ class MediaRepository(private val context: Context) {
             c.transportControls.pause() else c.transportControls.play()
         refresh()
     }
+    /** Hard stop (not pause) — frees the session so the picker makes sense. */
+    fun stop(pkg: String) { controllerFor(pkg)?.transportControls?.stop(); refresh() }
     fun next(pkg: String) { controllerFor(pkg)?.transportControls?.skipToNext(); refresh() }
     fun prev(pkg: String) { controllerFor(pkg)?.transportControls?.skipToPrevious(); refresh() }
     fun seek(pkg: String, posMs: Long) { controllerFor(pkg)?.transportControls?.seekTo(posMs) }

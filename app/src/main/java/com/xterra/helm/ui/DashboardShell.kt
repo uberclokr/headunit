@@ -378,13 +378,9 @@ private fun Dock(panes: PaneManager) {
                 if (panes.right != null) panes.right = w else panes.left = w
             }
         }
-        // External-app shortcut (owner spec 2026-12-04): Plex, fullscreen.
-        // Safe to leave the dash — Helm holds the HOME role, so the HOME
-        // button (or key-on cam takeover relaunch) comes straight back.
-        val ctx = LocalContext.current
-        DockChip("PLEX", false) {
-            com.xterra.helm.system.AppLauncher.launchFull(ctx, "com.plexapp.android")
-        }
+        // No external-app chips here (owner spec 2026-12-04): Plex and
+        // friends are reached through the MEDIA pane's ■ STOP → app picker;
+        // the dock stays widgets-only.
         // Volume controls, centered in the dock's empty middle — a distinct
         // grouped module, set apart from the pane chips and split controls.
         Spacer(Modifier.weight(1f))

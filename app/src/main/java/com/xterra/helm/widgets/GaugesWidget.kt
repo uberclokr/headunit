@@ -66,8 +66,64 @@ fun GaugesWidget() {
     val tilt by HelmApp.instance.tilt.state.collectAsState()
     // Selected trend metric — persists while the pane is shown. MPG by default.
     var sel by remember { mutableStateOf(GMetric.MPG) }
+    // Max current tilt (dominant axis): TILT tile in wide mode, readout in compact.
+    val maxTilt = if (tilt.available) max(abs(tilt.rollDeg), abs(tilt.pitchDeg)) else null
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp)) {
+    // Two layouts (owner spec 2026-12-04). The right dock slot is ~560 dp —
+    // the wide layout's single-row strips overflow there and Compose wraps
+    // the squeezed Text one character per line ("2 2 % TH R"). Below 700 dp:
+    // drop the 60 s trend (not worth the room), dial takes the left half,
+    // speed + level bubble stack on the right, and every readout strip
+    // becomes a grid with per-cell weights so nothing can collide.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val compact = maxWidth < 700.dp
+        Column(Modifier.fillMaxSize().padding(
+            horizontal = if (compact) 12.dp else 18.dp, vertical = 12.dp)) {
+        if (compact) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    RpmDial(rpm = s.rpm)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("${s.rpm}", style = MaterialTheme.typography.headlineMedium,
+                            color = HelmColors.Cyan)
+                        Text("RPM", style = MaterialTheme.typography.labelSmall,
+                            color = HelmColors.TextDim)
+                    }
+                }
+                Column(Modifier.weight(1f).fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("${(s.speedKmh * 0.6214).toInt()}",
+                        style = MaterialTheme.typography.displayLarge, color = HelmColors.Cyan)
+                    Text("MPH", style = MaterialTheme.typography.labelSmall,
+                        color = HelmColors.TextDim)
+                    DtcSummary(s)
+                    // Level bubble under the speed, in whatever height the
+                    // DTC block left over.
+                    LevelBubble(Modifier.weight(1f).fillMaxWidth())
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            // 2 × 3 readout grid — the wide mode's tile strip values,
+            // non-selectable because there is no trend graph to drive here.
+            listOf(
+                Triple("MPG", s.instantMpg?.let { "%.1f".format(it) }, false),
+                Triple("AVG", s.avgMpg?.let { "%.1f".format(it) }, false),
+                Triple("ECT", s.coolantC?.let { "$it°C" }, (s.coolantC ?: 0) > 105),
+                Triple("IAT", s.intakeC?.let { "$it°C" }, false),
+                Triple("THR", s.throttlePct?.let { "${it.toInt()}%" }, false),
+                Triple("TILT", maxTilt?.let { "%.0f°".format(it) }, (maxTilt ?: 0f) >= 25f),
+            ).chunked(3).forEach { row ->
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { (label, value, alert) ->
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Readout(label, value ?: "—", alert)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        } else {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             // No aspectRatio: the dial fills the cell and RpmDial centers a
             // min-dimension arc, so it never spills past the pane when
@@ -114,21 +170,22 @@ fun GaugesWidget() {
             StatTile(GMetric.IAT, sel, s.intakeC?.let { "$it°C" }) { sel = GMetric.IAT }
             // Fuel is reported in gallons (RANGE & FUEL), not as a percentage.
             StatTile(GMetric.THR, sel, s.throttlePct?.let { "${it.toInt()}%" }) { sel = GMetric.THR }
-            // Max current tilt (dominant axis) → tap for the tilt graphic.
-            val maxTilt = if (tilt.available) max(abs(tilt.rollDeg), abs(tilt.pitchDeg)) else null
+            // Max current tilt → tap for the tilt graphic.
             StatTile(GMetric.TILT, sel, maxTilt?.let { "%.0f°".format(it) },
                 alert = (maxTilt ?: 0f) >= 25f) { sel = GMetric.TILT }
+        }
         }
 
         // ECM/ECU-reported values grouped together (range/fuel + starter batt)
         // above the house battery, which comes off a different link (Renogy BLE).
         Spacer(Modifier.height(12.dp))
-        EnergySection(s, batt)
+        EnergySection(s, batt, compact)
         Spacer(Modifier.height(12.dp))
         StarterSection(starterV = s.batteryV, ecuOnline = s.connected,
             charge = VehicleEnergy.charge(s.rpm, s.batteryV, s.connected))
         Spacer(Modifier.height(12.dp))
         HouseSection(batt)
+        }
     }
 }
 
@@ -244,26 +301,44 @@ private fun chargeColor(c: VehicleEnergy.Charge) = when (c) {
  * reads "—" until the ECU reports a fuel level and a trip MPG.
  */
 @Composable
-private fun EnergySection(s: VehicleState, b: com.xterra.helm.power.BattState) {
+private fun EnergySection(
+    s: VehicleState, b: com.xterra.helm.power.BattState, compact: Boolean = false,
+) {
     val range = VehicleEnergy.driveRangeMi(s.fuelLevelPct, s.avgMpg)
     val radius = VehicleEnergy.roundTripRadiusMi(s.fuelLevelPct, s.avgMpg)
     val gal = VehicleEnergy.fuelGal(s.fuelLevelPct)
     val gph = VehicleEnergy.fuelFlowGph(s.mafGs)
     val idling = VehicleEnergy.isIdling(s.rpm, s.speedKmh, s.connected)
     val idleH = if (idling) VehicleEnergy.idleHoursRemaining(s.fuelLevelPct, s.mafGs) else null
+    val items = listOf(
+        Triple("RANGE", range?.let { "%.0f mi".format(it) } ?: "—",
+            range != null && range < 40f),
+        Triple("↺ TURN", radius?.let { "%.0f mi".format(it) } ?: "—", false),
+        Triple("FUEL", gal?.let { "%.1f gal".format(it) } ?: "—",
+            gal != null && gal < VehicleEnergy.TANK_GAL * 0.12f),
+        Triple(if (idling) "IDLE" else "BURN",
+            gph?.let { "%.1f gph".format(it) } ?: "—", false),
+    )
     Column {
         // No ECU-offline label here — the trend graph already carries that;
         // the "—" readouts below say it plainly enough.
         Text("RANGE & FUEL", style = MaterialTheme.typography.labelSmall,
             color = HelmColors.Amber)
         Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            Readout("RANGE", range?.let { "%.0f mi".format(it) } ?: "—",
-                alert = range != null && range < 40f)
-            Readout("↺ TURN", radius?.let { "%.0f mi".format(it) } ?: "—")
-            Readout("FUEL", gal?.let { "%.1f gal".format(it) } ?: "—",
-                alert = gal != null && gal < VehicleEnergy.TANK_GAL * 0.12f)
-            Readout(if (idling) "IDLE" else "BURN", gph?.let { "%.1f gph".format(it) } ?: "—")
+        if (compact) {
+            // 2 × 2: four "123 mi"-sized values can't share one narrow row.
+            items.chunked(2).forEachIndexed { i, row ->
+                if (i > 0) Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    row.forEach { (label, value, alert) ->
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Readout(label, value, alert)
+                        }
+                    }
+                }
+            }
+        } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            items.forEach { (label, value, alert) -> Readout(label, value, alert) }
         }
         if (idling) {
             val houseFull = if (b.connected && b.charging) b.hoursRemaining else null

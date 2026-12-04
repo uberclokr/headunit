@@ -69,6 +69,15 @@ auto-detect is used anyway.
 ~10% of hand-calculated tank average; unplugging/replugging the dongle
 recovers within 5 s without app restart.
 
+**Compact layout (2026-12-04).** The VEHICLE widget adapts to its pane:
+below 700 dp wide (the right dock slot is ~560 dp) it drops the 60 s trend
+graph, gives the RPM dial the left half with speed + DTC + level bubble
+stacked on the right, and wraps the readout strips into weighted grids
+(2 × 3 stats, 2 × 2 range/fuel). The wide layout's single-row strips
+overflowed the narrow pane and Compose wrapped the squeezed text one
+character per line. Stat readouts are non-selectable in compact mode —
+there is no trend graph for the selection to drive.
+
 **DTCs (2026-12-04).** Stored codes (mode 03) show under the MPH numeral
 with offline descriptions from `can/DtcCatalog.kt` (specific map →
 per-cylinder patterns → SAE subsystem band, so every code gets a line).

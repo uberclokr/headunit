@@ -208,6 +208,16 @@ developer registration.
 controls affect the right app when several are active; art updates on
 track change without polling jank.
 
+**RPM volume (2026-12-04).** `media/RpmVolume.kt`: STREAM_MUSIC follows
+the tach — linear curve between two set-points (defaults 45% @ 700 RPM →
+75% @ 2000 RPM), configurable in Settings → RPM VOLUME, quick toggle (AUTO
+chip) on the dock's volume pill. RPM is EMA-smoothed (~3 s), volume moves
+at most one index per second with a ¾-step deadband, so shifts can't pump
+it. A manual volume change while it's steering becomes a trim offset on
+the whole curve for the rest of the ignition cycle (never fight the
+operator); key-off clears the trim, and it's hands-off entirely when
+disabled, ECU-offline, or the engine isn't running.
+
 **Open.** Volume routing panel (per-stream AudioManager); Spotify
 playlist browser grid; steering-wheel-button → transport mapping once raw
 CAN exposes SWC frames.
@@ -440,6 +450,17 @@ HOME so any reboot lands in Helm.
 **Impl.** `BootReceiver` → `VehicleService` (foreground, START_STICKY)
 starts CAN, media, battery, and spawns `ReverseOverlayService`. Kiosk
 window flags + KEEP_SCREEN_ON in MainActivity.
+
+**Single instance (2026-12-04).** MainActivity is
+`launchMode="singleInstance"` + `excludeFromRecents="true"`. With
+singleTask, every launch path (HOME press, launcher icon, adb `am start`,
+USB-attach) minted standard-type tasks, dead ones lingered as Recents
+ghost cards, and tapping a ghost resurrected a second live dashboard —
+two DashboardShells fighting over pane persistence and the key-on cam.
+Found 3 Helm tasks in Recents on 2026-12-04. Also requires Helm to
+actually hold the HOME role (`cmd role add-role-holder --user 0
+android.app.role.HOME com.xterra.helm`) — the device still had
+launcher3 as default home, so the HOME button was leaving the dash.
 
 **Acceptance.** Cold boot → reverse detection armed before the launcher is
 even visible; 72 h soak with zero service deaths (watch `dumpsys activity

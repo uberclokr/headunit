@@ -163,6 +163,13 @@ fun SettingsWidget() {
             else "OVERLAY UNMIRRORED — tap to mirror") {
             HelmApp.instance.settings.setRevMirror(!s.revMirror)
         }
+        // Cold-start backup cam: rear camera takes the left pane at app start
+        // until the truck first passes 10 mph (no reverse wire on this truck).
+        Btn(if (s.startupRearCam) "STARTUP BACKUP CAM ON — rear cam until 10 MPH"
+            else "STARTUP BACKUP CAM OFF — gauges from the start",
+            primary = s.startupRearCam) {
+            HelmApp.instance.settings.setStartupRearCam(!s.startupRearCam)
+        }
 
         Spacer(Modifier.height(10.dp))
         OfflineCacheSection()

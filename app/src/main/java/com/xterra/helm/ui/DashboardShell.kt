@@ -37,8 +37,11 @@ import com.xterra.helm.ui.theme.HelmThemeState
 import com.xterra.helm.ui.theme.ThemeMode
 import com.xterra.helm.widgets.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -56,14 +59,33 @@ import java.util.Locale
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 @Composable
 fun DashboardShell(panes: PaneManager) {
-    // Restore the last pane layout, then persist every change (debounced so
-    // a split-handle drag doesn't hammer DataStore). awaitLoaded() avoids
-    // racing the defaults that state.value holds before the disk read lands.
+    // Startup layout is FIXED (owner spec 2026-12-04): VEHICLE | MEDIA every
+    // launch — the last-used panes are deliberately not restored; a dash
+    // should come up the same way every drive. Only the split fraction
+    // persists (setPaneLayout still stores the pane names for the day this
+    // decision reverses). awaitLoaded() avoids racing the defaults that
+    // state.value holds before the disk read lands.
     LaunchedEffect(Unit) {
         val s = HelmApp.instance.settings.awaitLoaded()
-        panes.left = Widget.entries.find { it.name == s.paneLeft } ?: Widget.MAP
-        panes.right = Widget.entries.find { it.name == s.paneRight }
+        panes.left = Widget.GAUGES
+        panes.right = Widget.MEDIA
         panes.split = s.paneSplit.coerceIn(0.28f, 0.72f)
+        // Startup backup cam (Settings → REVERSE CAMERA): this truck has no
+        // reverse-lamp wire into the hat yet, so on a cold start — when the
+        // first move is almost always backing out — the left pane shows the
+        // rear camera. The first time the truck passes 10 mph it's clearly
+        // moving forward: switch to the gauges, once per app start. A manual
+        // pane change while the cam is up cancels the auto-switch (never
+        // fight the operator).
+        if (s.startupRearCam) {
+            panes.left = Widget.CAM_REAR
+            launch {
+                combine(HelmApp.instance.can.state, HelmApp.instance.gps.state) { c, g ->
+                    maxOf(c.speedKmh * 0.621371, g.speedMps * 2.23694)
+                }.first { it > 10.0 }   // OBD or GPS — either proves motion
+                if (panes.left == Widget.CAM_REAR) panes.left = Widget.GAUGES
+            }
+        }
         snapshotFlow { Triple(panes.left, panes.right, panes.split) }
             .drop(1)   // skip the restore emission itself
             .debounce(700)

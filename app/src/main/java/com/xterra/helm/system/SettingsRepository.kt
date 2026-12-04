@@ -36,6 +36,10 @@ data class HelmSettings(
     // Mirror the reverse-overlay image (true rear-view-mirror sense). The
     // Viofo records the rear un-mirrored; flip to taste on first drive.
     val revMirror: Boolean = true,
+    // Cold-start backup cam: no reverse-lamp wire on this truck, so at app
+    // start the left pane shows the rear camera until the truck first passes
+    // 10 mph (backing out of a spot is the usual first move).
+    val startupRearCam: Boolean = true,
     // Network: the head unit's own AP (camera net) + the 5 GHz BSSID of
     // lavalink to pin the STA to (same-channel concurrency keeps the AP on
     // 5 GHz only while the STA is).
@@ -106,6 +110,7 @@ class SettingsRepository(context: Context) {
             paneRight = p[PANE_R] ?: HelmSettings().paneRight,
             paneSplit = p[PANE_SPLIT] ?: HelmSettings().paneSplit,
             revMirror = p[REV_MIRROR] ?: HelmSettings().revMirror,
+            startupRearCam = p[STARTUP_REAR_CAM] ?: HelmSettings().startupRearCam,
             hotspotSsid = p[HS_SSID] ?: HelmSettings().hotspotSsid,
             hotspotPass = p[HS_PASS] ?: HelmSettings().hotspotPass,
             staBssid = p[STA_BSSID] ?: HelmSettings().staBssid,
@@ -143,6 +148,10 @@ class SettingsRepository(context: Context) {
 
     fun setRevMirror(on: Boolean) {
         scope.launch { ds.edit { it[REV_MIRROR] = on } }
+    }
+
+    fun setStartupRearCam(on: Boolean) {
+        scope.launch { ds.edit { it[STARTUP_REAR_CAM] = on } }
     }
 
     fun setNet(ssid: String, pass: String, bssid: String) {
@@ -213,6 +222,7 @@ class SettingsRepository(context: Context) {
         private val PANE_R = stringPreferencesKey("pane_right")
         private val PANE_SPLIT = floatPreferencesKey("pane_split")
         private val REV_MIRROR = booleanPreferencesKey("rev_mirror")
+        private val STARTUP_REAR_CAM = booleanPreferencesKey("startup_rear_cam")
         private val HS_SSID = stringPreferencesKey("hotspot_ssid")
         private val HS_PASS = stringPreferencesKey("hotspot_pass")
         private val STA_BSSID = stringPreferencesKey("sta_bssid")

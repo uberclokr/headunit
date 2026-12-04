@@ -20,14 +20,25 @@ opens a widget picker grid. Any widget in any slot.
 **Implementation.** `ui/PaneManager.kt` (state), `ui/DashboardShell.kt`
 (layout), `widgets/WidgetContent.kt` (router).
 
+**Startup layout (2026-12-04).** Every launch comes up VEHICLE | MEDIA —
+fixed by owner spec, the last-used panes are deliberately not restored
+(only the split fraction persists). On top of that, the **startup backup
+cam** (toggle in Settings → REVERSE CAMERA, default on): this truck has no
+reverse-lamp wire into the hat yet, and a cold start's first move is
+almost always backing out, so the left pane opens as the rear camera and
+auto-switches to VEHICLE the first time speed passes 10 mph (OBD or GPS,
+whichever reports first — one-shot per launch). A manual pane change while
+the cam is up cancels the auto-switch.
+
 **Status.** Complete, uncompiled.
 
 **Acceptance.** Divider drag is smooth at 60 fps with a live RTSP pane on
 one side; widget switch < 300 ms; no state loss in the surviving pane when
 toggling SPLIT/SINGLE.
 
-**Open.** Persist layout in DataStore; optional third mini-pane row for
-1200 px-wide screens; long-press dock chip = send to left pane explicitly.
+**Open.** Optional third mini-pane row for 1200 px-wide screens;
+long-press dock chip = send to left pane explicitly; wire the reverse lamp
+into the hat so the overlay replaces the 10 mph heuristic.
 
 ---
 

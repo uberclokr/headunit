@@ -26,6 +26,22 @@
 9. ~~Starlink status widget~~ — DONE 2026-07-17: NET pane — dish gRPC
    (hand-framed h2c unary GetStatus, no grpc-java), STA/AP/WG/internet
    status. Verified against the live dish.
+18. **Virtual system camera** (added 2026-12-04, high priority): expose the
+    low-latency Viofo pipeline as a real Android camera so call apps
+    (Messenger, Meet) can use the truck's cams. Device probes already done,
+    all favorable: `vendor.camera.provider-ext` (AOSP external camera HAL)
+    is running and registered with 0 devices, config at
+    `/vendor/etc/external_camera_config.xml`; kernel 6.1.57 accepts
+    out-of-tree modules (bcmdhd loads with taint O); no physical cameras
+    exist, so ours would be the only one, and
+    `persist.sys.camera_usb_faceback` can declare it back-facing. Plan:
+    build v4l2loopback against the Khadas 6.1 source (vermagic must match —
+    the gating step; pull /proc/config.gz), insmod with exclusive_caps=1,
+    feed NV12→MJPEG via the RK3588 MPP JPEG encoder from the existing
+    RtspSession/decoder, root-side helper writes /dev/videoN (untrusted_app
+    can't open video_device — sepolicy or su daemon). De-risk first:
+    insmod + test pattern + `dumpsys media.camera` showing 1 device.
+    Unknown: whether specific call apps enumerate it (Camera2 apps should).
 
 ## Phase 2 — depth
 10. SocketCAN JNI + kernel overlay; sniffer diff view; harvest gear/wheel

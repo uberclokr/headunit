@@ -13,23 +13,24 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * RPM-compensated media volume (owner spec 2026-12-04): cabin noise tracks
- * engine RPM — through gearing, which road speed misses — so STREAM_MUSIC
- * interpolates linearly between a baseline at the idle set-point and a
- * ceiling at the upper set-point (both in Settings → RPM VOLUME, toggle
- * also on the dock next to VOL).
+ * RPM-compensated media volume, RELATIVE model (owner spec 2026-12-04 v2):
+ * the operator's manual volume is always the anchor; this only ADDS a boost
+ * that scales 0 → maxBoost% between the idle and upper RPM set-points
+ * (Settings → RPM VOLUME; AUTO chip on the dock's volume pill toggles it).
  *
- * Operator rules:
- *  - A manual volume change while steering becomes a trim offset on the
- *    whole curve — the curve is re-anchored through the operator's choice
- *    and keeps tracking RPM from there. Never fight the operator.
- *  - Trim lasts the ignition cycle; key-off (ELM link down) clears it.
- *  - Hands off entirely when disabled, ECU-offline, or engine not running
- *    (<400 RPM) — parked volume is purely manual.
+ *   applied = base + boost(rpm)
  *
- * Mechanics: 1 Hz tick, RPM smoothed by EMA (α 0.3 ≈ 3 s settle), at most
- * one volume index step per tick so shifts can't pump the volume, and a
- * ¾-step deadband so an EMA hovering at an index boundary can't oscillate.
+ * [base] is derived, never configured: whenever the operator moves the
+ * volume — dock, hardware keys, anything — the next tick recomputes
+ * base = (what they set) − boost(current RPM), so the level they chose
+ * holds at the RPM where they chose it and scales from there. v1 used
+ * absolute set-points and kept overriding the operator's level — exactly
+ * backwards. Base is re-derived from the live volume whenever steering
+ * resumes (enable, key-on, engine start), so it can never go stale.
+ *
+ * Mechanics: 1 Hz tick, EMA-smoothed RPM (α 0.3 ≈ 3 s settle), at most one
+ * volume index step per tick, ¾-step deadband against boundary oscillation.
+ * Hands off entirely when disabled, ECU-offline, or engine not running.
  */
 class RpmVolume(context: Context) {
     private val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -37,8 +38,8 @@ class RpmVolume(context: Context) {
     private val maxIdx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
 
     private var emaRpm = 0.0
-    private var lastAppliedIdx = -1   // -1 = not currently steering the volume
-    private var trimPct = 0           // operator's manual offset, per ignition cycle
+    private var lastAppliedIdx = -1   // -1 = not steering; next tick re-derives base
+    private var basePct = -1          // operator's anchor volume, boost-free
 
     fun start() {
         scope.launch { while (true) { runCatching { tick() }; delay(1_000) } }
@@ -48,32 +49,35 @@ class RpmVolume(context: Context) {
         val s = HelmApp.instance.settings.state.value
         val v = HelmApp.instance.can.state.value
         if (!s.rpmVolEnabled || !v.connected) {
-            lastAppliedIdx = -1; trimPct = 0; emaRpm = 0.0
+            lastAppliedIdx = -1; basePct = -1; emaRpm = 0.0
             return
         }
-        if (v.rpm < 400) { lastAppliedIdx = -1; return }   // cranking/stalled: keep trim
+        if (v.rpm < 400) { lastAppliedIdx = -1; return }   // cranking/stalled
         emaRpm = if (emaRpm == 0.0) v.rpm.toDouble()
                  else emaRpm + (v.rpm - emaRpm) * 0.3
 
         val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val curve = curvePct(s, emaRpm)
-        if (lastAppliedIdx >= 0 && cur != lastAppliedIdx) {
-            trimPct = pct(cur) - curve                     // re-anchor through operator's set
+        val boost = boostPct(s, emaRpm)
+        if (basePct < 0 || (lastAppliedIdx >= 0 && cur != lastAppliedIdx)) {
+            // Steering just resumed, or the operator moved the volume:
+            // their current level at the current RPM defines the anchor.
+            basePct = (pct(cur) - boost).coerceIn(0, 100)
         }
-        val targetPct = (curve + trimPct).coerceIn(0, 100)
+        val targetPct = (basePct + boost).coerceIn(0, 100)
         val stepPct = 100.0 / maxIdx
         if (abs(targetPct - pct(cur)) > stepPct * 0.75) {
-            val next = cur + if (targetPct > pct(cur)) 1 else -1
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, next.coerceIn(0, maxIdx), 0)
+            val next = (cur + if (targetPct > pct(cur)) 1 else -1).coerceIn(0, maxIdx)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
             lastAppliedIdx = next
         } else lastAppliedIdx = cur
     }
 
-    private fun curvePct(s: HelmSettings, rpm: Double): Int {
+    /** 0 at/below the idle set-point → full boost at/above the upper one. */
+    private fun boostPct(s: HelmSettings, rpm: Double): Int {
         val lo = s.rpmVolLowRpm.toDouble()
         val span = (s.rpmVolHighRpm - s.rpmVolLowRpm).coerceAtLeast(1).toDouble()
         val f = ((rpm - lo) / span).coerceIn(0.0, 1.0)
-        return (s.rpmVolLowPct + f * (s.rpmVolHighPct - s.rpmVolLowPct)).roundToInt()
+        return (f * s.rpmVolBoostPct).roundToInt()
     }
 
     private fun pct(idx: Int) = (idx * 100.0 / maxIdx).roundToInt()

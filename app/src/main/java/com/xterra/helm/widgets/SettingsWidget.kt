@@ -159,30 +159,28 @@ fun SettingsWidget() {
         Spacer(Modifier.height(10.dp))
         Text("RPM VOLUME  (cabin-noise compensation)",
             style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
-        // Volume follows the tach between two set-points (media/RpmVolume.kt).
-        // A manual volume change while driving trims the whole curve for the
-        // rest of the ignition cycle. Quick toggle also lives on the dock.
+        // RELATIVE boost on top of whatever volume the operator sets: 0 at
+        // the idle RPM, full boost at the upper RPM (media/RpmVolume.kt).
+        // Manual volume changes re-anchor the baseline at the RPM where they
+        // were made. Quick toggle also lives on the dock's volume pill.
         var rvLowRpm by remember(s.rpmVolLowRpm) { mutableStateOf(s.rpmVolLowRpm.toString()) }
-        var rvLowPct by remember(s.rpmVolLowPct) { mutableStateOf(s.rpmVolLowPct.toString()) }
         var rvHighRpm by remember(s.rpmVolHighRpm) { mutableStateOf(s.rpmVolHighRpm.toString()) }
-        var rvHighPct by remember(s.rpmVolHighPct) { mutableStateOf(s.rpmVolHighPct.toString()) }
-        Btn(if (s.rpmVolEnabled) "RPM VOLUME ON — volume follows the tach"
+        var rvBoost by remember(s.rpmVolBoostPct) { mutableStateOf(s.rpmVolBoostPct.toString()) }
+        Btn(if (s.rpmVolEnabled) "RPM VOLUME ON — boosts your set level with RPM"
             else "RPM VOLUME OFF — volume is manual",
             primary = s.rpmVolEnabled) {
             HelmApp.instance.settings.setRpmVolume(!s.rpmVolEnabled,
-                s.rpmVolLowRpm, s.rpmVolLowPct, s.rpmVolHighRpm, s.rpmVolHighPct)
+                s.rpmVolLowRpm, s.rpmVolHighRpm, s.rpmVolBoostPct)
         }
-        Field("Idle RPM (lower set-point)", rvLowRpm, KeyboardType.Number) { rvLowRpm = it }
-        Field("Volume at idle (%)", rvLowPct, KeyboardType.Number) { rvLowPct = it }
-        Field("Upper RPM", rvHighRpm, KeyboardType.Number) { rvHighRpm = it }
-        Field("Volume at upper RPM (%)", rvHighPct, KeyboardType.Number) { rvHighPct = it }
+        Field("Idle RPM (no boost)", rvLowRpm, KeyboardType.Number) { rvLowRpm = it }
+        Field("Upper RPM (full boost)", rvHighRpm, KeyboardType.Number) { rvHighRpm = it }
+        Field("Max boost (+% of volume)", rvBoost, KeyboardType.Number) { rvBoost = it }
         Btn("SAVE", primary = true) {
             val lr = rvLowRpm.trim().toIntOrNull() ?: 700
-            val lp = rvLowPct.trim().toIntOrNull() ?: 40
             val hr = rvHighRpm.trim().toIntOrNull() ?: 2000
-            val hp = rvHighPct.trim().toIntOrNull() ?: 60
-            HelmApp.instance.settings.setRpmVolume(s.rpmVolEnabled, lr, lp, hr, hp)
-            status = "RPM volume curve saved — $lp% @ $lr RPM → $hp% @ $hr RPM"
+            val bp = rvBoost.trim().toIntOrNull() ?: 20
+            HelmApp.instance.settings.setRpmVolume(s.rpmVolEnabled, lr, hr, bp)
+            status = "RPM volume saved — +$bp% from $lr to $hr RPM"
         }
 
         Spacer(Modifier.height(10.dp))

@@ -451,8 +451,7 @@ private fun VolumeGroup() {
                     RoundedCornerShape(9.dp))
                 .clickable {
                     HelmApp.instance.settings.setRpmVolume(!set.rpmVolEnabled,
-                        set.rpmVolLowRpm, set.rpmVolLowPct,
-                        set.rpmVolHighRpm, set.rpmVolHighPct)
+                        set.rpmVolLowRpm, set.rpmVolHighRpm, set.rpmVolBoostPct)
                 }
                 .padding(horizontal = 10.dp, vertical = 12.dp),
         ) {

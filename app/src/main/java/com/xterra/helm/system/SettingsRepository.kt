@@ -67,19 +67,15 @@ data class HelmSettings(
     val vncTimeoutMin: Int = 5,
     // RTL-SDR crystal correction in ppm, measured by the SDR pane's AUTO.
     val sdrPpm: Int = 0,
-    // RPM-compensated volume: cabin noise tracks engine RPM (through gearing,
-    // unlike road speed), so media volume interpolates linearly between a
-    // baseline at [rpmVolLowRpm] and a ceiling at [rpmVolHighRpm]. A manual
-    // volume change while driving becomes a trim offset on the whole curve
-    // for the rest of the ignition cycle (media/RpmVolume.kt).
-    // Defaults re-anchored 2026-12-04: the first live ramp hit 73% at cruise
-    // and the operator immediately knocked it down to 60% — ceiling now
-    // matches that demonstrated preference instead of blasting every trip.
+    // RPM-compensated volume, RELATIVE model (owner spec 2026-12-04 v2):
+    // whatever volume the operator sets manually is the anchor; the system
+    // only adds a boost that scales 0 → [rpmVolBoostPct] between
+    // [rpmVolLowRpm] and [rpmVolHighRpm]. The absolute-set-point v1 kept
+    // overriding the operator's level — exactly backwards (media/RpmVolume.kt).
     val rpmVolEnabled: Boolean = true,
     val rpmVolLowRpm: Int = 700,
-    val rpmVolLowPct: Int = 40,
     val rpmVolHighRpm: Int = 2000,
-    val rpmVolHighPct: Int = 60,
+    val rpmVolBoostPct: Int = 20,
     // Last GPS fix ("lat,lon"), written by GpsRepository after real movement.
     // The map opens its camera here on cold start, so it renders tiles for
     // where the truck actually is (ambient-cached) instead of streaming a
@@ -138,9 +134,8 @@ class SettingsRepository(context: Context) {
             sdrPpm = p[SDR_PPM] ?: HelmSettings().sdrPpm,
             rpmVolEnabled = p[RV_ENABLED] ?: HelmSettings().rpmVolEnabled,
             rpmVolLowRpm = p[RV_LOW_RPM] ?: HelmSettings().rpmVolLowRpm,
-            rpmVolLowPct = p[RV_LOW_PCT] ?: HelmSettings().rpmVolLowPct,
             rpmVolHighRpm = p[RV_HIGH_RPM] ?: HelmSettings().rpmVolHighRpm,
-            rpmVolHighPct = p[RV_HIGH_PCT] ?: HelmSettings().rpmVolHighPct,
+            rpmVolBoostPct = p[RV_BOOST] ?: HelmSettings().rpmVolBoostPct,
             lastFix = p[LAST_FIX] ?: "",
         )
     }
@@ -212,7 +207,7 @@ class SettingsRepository(context: Context) {
         scope.launch { ds.edit { it[SDR_PPM] = ppm.coerceIn(-300, 300) } }
     }
 
-    fun setRpmVolume(enabled: Boolean, lowRpm: Int, lowPct: Int, highRpm: Int, highPct: Int) {
+    fun setRpmVolume(enabled: Boolean, lowRpm: Int, highRpm: Int, boostPct: Int) {
         scope.launch {
             // Upper point must sit meaningfully above the lower one or the
             // interpolation slope goes vertical/negative.
@@ -220,9 +215,8 @@ class SettingsRepository(context: Context) {
             ds.edit {
                 it[RV_ENABLED] = enabled
                 it[RV_LOW_RPM] = lo
-                it[RV_LOW_PCT] = lowPct.coerceIn(0, 100)
                 it[RV_HIGH_RPM] = highRpm.coerceIn(lo + 200, 6000)
-                it[RV_HIGH_PCT] = highPct.coerceIn(0, 100)
+                it[RV_BOOST] = boostPct.coerceIn(0, 50)
             }
         }
     }
@@ -270,9 +264,8 @@ class SettingsRepository(context: Context) {
         private val SDR_PPM = intPreferencesKey("sdr_ppm")
         private val RV_ENABLED = booleanPreferencesKey("rpm_vol_enabled")
         private val RV_LOW_RPM = intPreferencesKey("rpm_vol_low_rpm")
-        private val RV_LOW_PCT = intPreferencesKey("rpm_vol_low_pct")
         private val RV_HIGH_RPM = intPreferencesKey("rpm_vol_high_rpm")
-        private val RV_HIGH_PCT = intPreferencesKey("rpm_vol_high_pct")
+        private val RV_BOOST = intPreferencesKey("rpm_vol_boost_pct")
         private val LAST_FIX = stringPreferencesKey("last_fix")
         private val ZOOMS = listOf(
             doublePreferencesKey("nav_zoom_1"),

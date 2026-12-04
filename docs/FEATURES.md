@@ -208,16 +208,20 @@ developer registration.
 controls affect the right app when several are active; art updates on
 track change without polling jank.
 
-**RPM volume (2026-12-04).** `media/RpmVolume.kt`: STREAM_MUSIC follows
-the tach — linear curve between two set-points (defaults 40% @ 700 RPM →
-60% @ 2000 RPM, ceiling re-anchored to the operator's first-drive trim),
-configurable in Settings → RPM VOLUME, quick toggle (AUTO
-chip) on the dock's volume pill. RPM is EMA-smoothed (~3 s), volume moves
-at most one index per second with a ¾-step deadband, so shifts can't pump
-it. A manual volume change while it's steering becomes a trim offset on
-the whole curve for the rest of the ignition cycle (never fight the
-operator); key-off clears the trim, and it's hands-off entirely when
-disabled, ECU-offline, or the engine isn't running.
+**RPM volume (2026-12-04, relative model).** `media/RpmVolume.kt`: the
+operator's manual volume is always the anchor; the system only ADDS a
+boost scaling 0 → max-boost% (default +20%) between the idle and upper
+RPM set-points (defaults 700 → 2000 RPM). `applied = base + boost(rpm)`,
+where base is derived, never configured: any manual volume change
+re-anchors base = set-level − boost(current RPM), so what the operator
+chose holds at the RPM where they chose it and scales from there. (v1
+used absolute set-points and kept overriding the operator's level —
+replaced same day.) Config in Settings → RPM VOLUME; AUTO quick-toggle
+chip on the dock's volume pill. RPM is EMA-smoothed (~3 s), volume moves
+at most one index per second with a ¾-step deadband so shifts can't pump
+it; hands-off entirely when disabled, ECU-offline, or the engine isn't
+running, and base re-derives from the live volume whenever steering
+resumes.
 
 **Open.** Volume routing panel (per-stream AudioManager); Spotify
 playlist browser grid; steering-wheel-button → transport mapping once raw

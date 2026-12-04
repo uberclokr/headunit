@@ -178,9 +178,9 @@ fun SettingsWidget() {
         Field("Volume at upper RPM (%)", rvHighPct, KeyboardType.Number) { rvHighPct = it }
         Btn("SAVE", primary = true) {
             val lr = rvLowRpm.trim().toIntOrNull() ?: 700
-            val lp = rvLowPct.trim().toIntOrNull() ?: 45
+            val lp = rvLowPct.trim().toIntOrNull() ?: 40
             val hr = rvHighRpm.trim().toIntOrNull() ?: 2000
-            val hp = rvHighPct.trim().toIntOrNull() ?: 75
+            val hp = rvHighPct.trim().toIntOrNull() ?: 60
             HelmApp.instance.settings.setRpmVolume(s.rpmVolEnabled, lr, lp, hr, hp)
             status = "RPM volume curve saved — $lp% @ $lr RPM → $hp% @ $hr RPM"
         }

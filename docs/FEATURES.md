@@ -209,8 +209,9 @@ controls affect the right app when several are active; art updates on
 track change without polling jank.
 
 **RPM volume (2026-12-04).** `media/RpmVolume.kt`: STREAM_MUSIC follows
-the tach — linear curve between two set-points (defaults 45% @ 700 RPM →
-75% @ 2000 RPM), configurable in Settings → RPM VOLUME, quick toggle (AUTO
+the tach — linear curve between two set-points (defaults 40% @ 700 RPM →
+60% @ 2000 RPM, ceiling re-anchored to the operator's first-drive trim),
+configurable in Settings → RPM VOLUME, quick toggle (AUTO
 chip) on the dock's volume pill. RPM is EMA-smoothed (~3 s), volume moves
 at most one index per second with a ¾-step deadband, so shifts can't pump
 it. A manual volume change while it's steering becomes a trim offset on

@@ -72,11 +72,14 @@ data class HelmSettings(
     // baseline at [rpmVolLowRpm] and a ceiling at [rpmVolHighRpm]. A manual
     // volume change while driving becomes a trim offset on the whole curve
     // for the rest of the ignition cycle (media/RpmVolume.kt).
+    // Defaults re-anchored 2026-12-04: the first live ramp hit 73% at cruise
+    // and the operator immediately knocked it down to 60% — ceiling now
+    // matches that demonstrated preference instead of blasting every trip.
     val rpmVolEnabled: Boolean = true,
     val rpmVolLowRpm: Int = 700,
-    val rpmVolLowPct: Int = 45,
+    val rpmVolLowPct: Int = 40,
     val rpmVolHighRpm: Int = 2000,
-    val rpmVolHighPct: Int = 75,
+    val rpmVolHighPct: Int = 60,
     // Last GPS fix ("lat,lon"), written by GpsRepository after real movement.
     // The map opens its camera here on cold start, so it renders tiles for
     // where the truck actually is (ambient-cached) instead of streaming a

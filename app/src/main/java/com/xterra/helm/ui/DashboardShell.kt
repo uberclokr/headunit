@@ -439,8 +439,22 @@ private fun VolumeGroup() {
     ) {
         Text("VOL", style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
         VolBtn(Icons.Filled.Remove, enabled = true) { bump(false) }
-        Text("%d%%".format(vol), style = MaterialTheme.typography.bodyMedium,
-            color = HelmColors.Cyan, modifier = Modifier.widthIn(min = 40.dp))
+        // While RPM volume is steering, the big number is the operator's
+        // BASELINE (boost-free anchor from RpmVolume) and the dim "+X" is
+        // the boost currently riding on it — applied = base + boost. When
+        // not steering, it's simply the live stream volume.
+        val anchor by HelmApp.instance.rpmVol.anchor.collectAsState()
+        Row(verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.widthIn(min = 40.dp)) {
+            Text("%d%%".format(anchor?.basePct ?: vol),
+                style = MaterialTheme.typography.bodyMedium, color = HelmColors.Cyan)
+            anchor?.takeIf { it.boostPct > 0 }?.let {
+                Text("+%d".format(it.boostPct),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HelmColors.TextDim,
+                    modifier = Modifier.padding(start = 3.dp))
+            }
+        }
         VolBtn(Icons.Filled.Add, enabled = true) { bump(true) }
 
         // RPM-volume toggle (media/RpmVolume.kt): lit = volume follows the

@@ -8,6 +8,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -37,6 +39,13 @@ class RpmVolume(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val maxIdx = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
 
+    /** What the dock shows while steering: the operator's boost-free anchor
+     *  and the boost currently riding on top of it. Null = not steering
+     *  (disabled / ECU offline / engine not running) — volume is all manual. */
+    data class Anchor(val basePct: Int, val boostPct: Int)
+    private val _anchor = MutableStateFlow<Anchor?>(null)
+    val anchor: StateFlow<Anchor?> = _anchor
+
     private var emaRpm = 0.0
     private var lastAppliedIdx = -1   // -1 = not steering; next tick re-derives base
     private var basePct = -1          // operator's anchor volume, boost-free
@@ -50,9 +59,14 @@ class RpmVolume(context: Context) {
         val v = HelmApp.instance.can.state.value
         if (!s.rpmVolEnabled || !v.connected) {
             lastAppliedIdx = -1; basePct = -1; emaRpm = 0.0
+            _anchor.value = null
             return
         }
-        if (v.rpm < 400) { lastAppliedIdx = -1; return }   // cranking/stalled
+        if (v.rpm < 400) {   // cranking/stalled
+            lastAppliedIdx = -1
+            _anchor.value = null
+            return
+        }
         emaRpm = if (emaRpm == 0.0) v.rpm.toDouble()
                  else emaRpm + (v.rpm - emaRpm) * 0.3
 
@@ -70,6 +84,7 @@ class RpmVolume(context: Context) {
             am.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
             lastAppliedIdx = next
         } else lastAppliedIdx = cur
+        _anchor.value = Anchor(basePct, boost)
     }
 
     /** 0 at/below the idle set-point → full boost at/above the upper one. */

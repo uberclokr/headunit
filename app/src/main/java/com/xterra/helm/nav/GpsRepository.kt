@@ -85,6 +85,7 @@ class GpsRepository(private val context: Context) {
                         parser.feed(line.toString())?.let { fix ->
                             _state.value = fix
                             if (mirrorToSystem) bridge.push(fix)
+                            if (fix.hasFix) persistFix(fix)
                         }
                         line.setLength(0)
                     }
@@ -118,6 +119,20 @@ class GpsRepository(private val context: Context) {
         }
         Log.i(TAG, "u-blox GPS opened")
         return true
+    }
+
+    // Persist the fix so the map's cold-start camera opens on the truck, not a
+    // hardcoded default. Written on the first fix of a boot and then only
+    // after ~500 m of movement — a parked vehicle costs one DataStore write
+    // per boot, not one per NMEA sentence.
+    private var savedLat = Double.NaN
+    private var savedLon = Double.NaN
+    private fun persistFix(f: GpsFix) {
+        val dN = (f.lat - savedLat) * 111_320.0
+        val dE = (f.lon - savedLon) * 111_320.0 * kotlin.math.cos(Math.toRadians(f.lat))
+        if (dN * dN + dE * dE < 500.0 * 500.0) return   // NaN (first fix) falls through
+        savedLat = f.lat; savedLon = f.lon
+        com.xterra.helm.HelmApp.instance.settings.setLastFix(f.lat, f.lon)
     }
 
     private fun markDown() { _state.value = GpsFix() }

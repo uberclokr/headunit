@@ -63,6 +63,11 @@ data class HelmSettings(
     val vncTimeoutMin: Int = 5,
     // RTL-SDR crystal correction in ppm, measured by the SDR pane's AUTO.
     val sdrPpm: Int = 0,
+    // Last GPS fix ("lat,lon"), written by GpsRepository after real movement.
+    // The map opens its camera here on cold start, so it renders tiles for
+    // where the truck actually is (ambient-cached) instead of streaming a
+    // hardcoded default town over Starlink. "" = no fix ever stored.
+    val lastFix: String = "",
 )
 
 // A power cut mid-write tore helm_usage.preferences_pb (2026-08-26) and the
@@ -113,6 +118,7 @@ class SettingsRepository(context: Context) {
             vncGuard = p[VNC_GUARD] ?: HelmSettings().vncGuard,
             vncTimeoutMin = p[VNC_TIMEOUT] ?: HelmSettings().vncTimeoutMin,
             sdrPpm = p[SDR_PPM] ?: HelmSettings().sdrPpm,
+            lastFix = p[LAST_FIX] ?: "",
         )
     }
 
@@ -179,6 +185,13 @@ class SettingsRepository(context: Context) {
         scope.launch { ds.edit { it[SDR_PPM] = ppm.coerceIn(-300, 300) } }
     }
 
+    fun setLastFix(lat: Double, lon: Double) {
+        // Locale.US: a comma decimal separator would corrupt the "lat,lon" split.
+        scope.launch {
+            ds.edit { it[LAST_FIX] = "%.5f,%.5f".format(java.util.Locale.US, lat, lon) }
+        }
+    }
+
     fun setPaneLayout(left: String, right: String, split: Float) {
         scope.launch {
             ds.edit { it[PANE_L] = left; it[PANE_R] = right; it[PANE_SPLIT] = split }
@@ -212,6 +225,7 @@ class SettingsRepository(context: Context) {
         private val VNC_GUARD = booleanPreferencesKey("vnc_guard")
         private val VNC_TIMEOUT = intPreferencesKey("vnc_timeout_min")
         private val SDR_PPM = intPreferencesKey("sdr_ppm")
+        private val LAST_FIX = stringPreferencesKey("last_fix")
         private val ZOOMS = listOf(
             doublePreferencesKey("nav_zoom_1"),
             doublePreferencesKey("nav_zoom_2"),

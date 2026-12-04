@@ -29,6 +29,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.xterra.helm.HelmApp
 import com.xterra.helm.ui.theme.HelmColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -160,6 +162,20 @@ fun NavMap() {
         }
     }
 
+    // Cold-start camera: park over the last persisted fix (the truck) so the
+    // tiles that render are the ones already in the ambient cache. Awaits the
+    // actual DataStore read — settings.state holds defaults until the file
+    // loads, and composition wins that race. Skipped if a live fix has
+    // already locked the camera.
+    LaunchedEffect(Unit) {
+        val stored = HelmApp.instance.settings.awaitLoaded().lastFix
+            .split(",").mapNotNull { it.toDoubleOrNull() }
+        if (stored.size != 2) return@LaunchedEffect
+        val map = snapshotFlow { mapRef.value }.filterNotNull().first()
+        if (!lockedOnce) map.cameraPosition = CameraPosition.Builder()
+            .target(LatLng(stored[0], stored[1])).zoom(12.0).tilt(55.0).build()
+    }
+
     // Push waypoint changes into the map's GeoJSON source live.
     LaunchedEffect(pois) {
         mapRef.value?.style?.getSourceAs<GeoJsonSource>(POI_SRC)?.setGeoJson(pois)
@@ -209,8 +225,12 @@ fun NavMap() {
         }
     }
 
-    // Re-skin when the base layer changes (keeps camera + location).
-    LaunchedEffect(base) { mapRef.value?.let { applyStyle(ctx, it, base) } }
+    // Re-skin when the base layer or day/night theme changes (keeps camera +
+    // location). Reading HelmThemeState here subscribes this composition, so
+    // the AUTO solar flip at dusk restyles the map along with the rest of the
+    // UI — tiles are repainted dim, not re-fetched (same URLs, cache hit).
+    val isDay = com.xterra.helm.ui.theme.HelmThemeState.isDay
+    LaunchedEffect(base, isDay) { mapRef.value?.let { applyStyle(ctx, it, base, !isDay) } }
 
     // Feed the puck from our USB GPS; lock the camera on the first fix.
     LaunchedEffect(gps) {
@@ -234,10 +254,14 @@ fun NavMap() {
                         mapRef.value = map
                         map.uiSettings.isTiltGesturesEnabled = true
                         map.uiSettings.isRotateGesturesEnabled = true
-                        map.cameraPosition = CameraPosition.Builder()
-                            .target(LatLng(44.06, -121.31)) // default: Cascades
-                            .zoom(12.0).tilt(55.0).build()
-                        applyStyle(ctx, map, base)
+                        // No hardcoded start camera. The cold-start effect
+                        // jumps to the last persisted fix, then the first live
+                        // fix locks on. MapLibre's world-z0 default costs ~1
+                        // tile; the old Bend default streamed a z12 tilted
+                        // view over Starlink on every launch (owner veto
+                        // 2026-12-04).
+                        applyStyle(ctx, map, base,
+                            !com.xterra.helm.ui.theme.HelmThemeState.isDay)
                         // Long-press drops a waypoint; tap selects one to edit/delete.
                         map.addOnMapLongClickListener { ll ->
                             val n = HelmApp.instance.poi.count() + 1
@@ -509,8 +533,8 @@ private fun GpsFix.toLocation(): Location = Location("helm-gps").apply {
     elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
 }
 
-private fun applyStyle(ctx: Context, map: MapLibreMap, base: MapStyles.Base) {
-    map.setStyle(Style.Builder().fromJson(MapStyles.style(base))) { style ->
+private fun applyStyle(ctx: Context, map: MapLibreMap, base: MapStyles.Base, night: Boolean) {
+    map.setStyle(Style.Builder().fromJson(MapStyles.style(base, night = night))) { style ->
         // Round-trip range ring: dashed amber circle at the turnaround radius —
         // how far you can go and still get back on the fuel aboard. Added first
         // so the route, waypoints, and puck all render above it. Populated from

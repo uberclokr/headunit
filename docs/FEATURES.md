@@ -431,6 +431,20 @@ pane keeps a single **CACHE THIS VIEW** capture button (it needs the framed
 viewport). Full build/provision runbook and the two Android/ART gotchas
 (mmap vs OOM, the `SourceVersion` shim) in [`NAV_OFFLINE.md`](NAV_OFFLINE.md).
 
+**Night map (2026-12-04).** The map follows the day/night theme: in night
+theme the raster base is dimmed in the style itself (`MapStyles.nightPaint`
+— per-base `raster-brightness-max`: topo 0.30, IMG+TOPO 0.45, SAT 0.55, plus
+a small contrast boost on topo so contours survive the compress, and −0.15
+saturation). Restyles through the same `applyStyle` path as the base
+toggle, so the AUTO solar flip at dusk re-skins the map live; tiles repaint
+from cache, not re-fetch. Owner veto: full-bright USGS white at night.
+
+**Cold-start camera (2026-12-04).** `GpsRepository` persists the fix to
+DataStore (`last_fix`, first fix per boot then every ~500 m) and the map
+opens its camera there instead of the old hardcoded Bend default, which
+streamed a z12 tilted view over Starlink on every launch. No stored fix →
+MapLibre's world-z0 default (~1 tile) until the first live fix locks on.
+
 **Status.** Engine + guidance + search verified on the Edge2 (search
 "Starbucks" → nearest at 0.1 mi → 0.4 mi offline route). UI wired to
 `NavRepository` StateFlow.

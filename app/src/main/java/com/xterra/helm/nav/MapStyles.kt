@@ -14,16 +14,38 @@ package com.xterra.helm.nav
  */
 object MapStyles {
 
-    enum class Base(val label: String, private val urlTemplate: String, val maxZoom: Int) {
+    /**
+     * [nightMax] is the raster-brightness-max used in night theme: USGS topo
+     * is white paper and needs heavy dimming; imagery is already dark and
+     * only needs a trim, or crushing it loses the terrain.
+     */
+    enum class Base(val label: String, private val urlTemplate: String, val maxZoom: Int,
+                    val nightMax: Double) {
         TOPO("TOPO",
-            "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}", 16),
+            "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}", 16, 0.30),
         IMAGERY_TOPO("IMG+TOPO",
-            "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/{z}/{y}/{x}", 16),
+            "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryTopo/MapServer/tile/{z}/{y}/{x}", 16, 0.45),
         SATELLITE("SAT",
-            "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}", 16);
+            "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}", 16, 0.55);
 
         val url get() = urlTemplate
     }
+
+    /**
+     * Night treatment for the raster base. MapLibre's raster shader applies
+     * contrast to the source pixels first, then remaps into
+     * [brightness-min, brightness-max] — so a small contrast boost before the
+     * compress keeps topo contours/roads legible instead of washing to grey.
+     * Saturation pulled down so the dimmed map doesn't glow green/brown
+     * against the instrument-glass palette.
+     */
+    private fun nightPaint(base: Base): String = """
+        "paint": {
+          "raster-brightness-max": ${base.nightMax},
+          "raster-contrast": ${if (base == Base.TOPO) 0.15 else 0.0},
+          "raster-saturation": -0.15
+        },
+    """.trimIndent()
 
     private const val TERRAIN_DEM =
         "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
@@ -53,9 +75,11 @@ object MapStyles {
     /**
      * Full style: raster base draped over a 3D terrain mesh with a subtle
      * hillshade for depth. [exaggeration] emphasizes relief for at-a-glance
-     * terrain reading while driving.
+     * terrain reading while driving. [night] dims/desaturates the base layer
+     * to match the night theme (owner veto 2026-12-04: full-bright USGS white
+     * at night is blinding).
      */
-    fun style(base: Base, exaggeration: Double = 1.3): String = """
+    fun style(base: Base, exaggeration: Double = 1.3, night: Boolean = false): String = """
     {
       "version": 8,
       "name": "Helm Backcountry",
@@ -76,7 +100,7 @@ object MapStyles {
         }
       },
       "layers": [
-        { "id": "base", "type": "raster", "source": "base" },
+        { "id": "base", "type": "raster", ${if (night) nightPaint(base) else ""} "source": "base" },
         { "id": "hillshade", "type": "hillshade", "source": "dem",
           "paint": { "hillshade-exaggeration": 0.25,
                      "hillshade-shadow-color": "#0b0f14" } }

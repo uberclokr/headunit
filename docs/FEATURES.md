@@ -22,13 +22,20 @@ opens a widget picker grid. Any widget in any slot.
 
 **Startup layout (2026-12-04).** Every launch comes up VEHICLE | MEDIA —
 fixed by owner spec, the last-used panes are deliberately not restored
-(only the split fraction persists). On top of that, the **startup backup
+(only the split fraction persists). On top of that, the **key-on backup
 cam** (toggle in Settings → REVERSE CAMERA, default on): this truck has no
-reverse-lamp wire into the hat yet, and a cold start's first move is
-almost always backing out, so the left pane opens as the rear camera and
-auto-switches to VEHICLE the first time speed passes 10 mph (OBD or GPS,
-whichever reports first — one-shot per launch). A manual pane change while
-the cam is up cancels the auto-switch.
+reverse-lamp wire into the hat yet, and a start's first move is almost
+always backing out, so the left pane shows the rear camera until speed
+first passes 10 mph (OBD or GPS, whichever reports first), then
+auto-switches to VEHICLE. The trigger is each **ELM327 `connected` rising
+edge** — the head unit is house-battery powered, so the app outlives
+ignition by days and "app launch" fires essentially never (v1 keyed on
+launch and was dead on arrival); the ELM poll loop exits on a dead bus and
+reconnects ~5 s after key-on, making link-up the ignition signal
+(CanRepository already resets the trip on it). Re-arms every cycle;
+skipped if already moving >10 mph (mid-drive ELM/USB flap must not cover
+the gauges); a manual pane change while the cam is up cancels that cycle's
+auto-switch.
 
 **Status.** Complete, uncompiled.
 

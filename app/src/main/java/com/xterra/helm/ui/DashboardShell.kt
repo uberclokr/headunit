@@ -37,10 +37,14 @@ import com.xterra.helm.ui.theme.HelmThemeState
 import com.xterra.helm.ui.theme.ThemeMode
 import com.xterra.helm.widgets.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -71,20 +75,33 @@ fun DashboardShell(panes: PaneManager) {
         panes.right = Widget.MEDIA
         panes.split = s.paneSplit.coerceIn(0.28f, 0.72f)
         // Startup backup cam (Settings → REVERSE CAMERA): this truck has no
-        // reverse-lamp wire into the hat yet, so on a cold start — when the
-        // first move is almost always backing out — the left pane shows the
-        // rear camera. The first time the truck passes 10 mph it's clearly
-        // moving forward: switch to the gauges, once per app start. A manual
-        // pane change while the cam is up cancels the auto-switch (never
-        // fight the operator).
-        if (s.startupRearCam) {
-            panes.left = Widget.CAM_REAR
-            launch {
-                combine(HelmApp.instance.can.state, HelmApp.instance.gps.state) { c, g ->
-                    maxOf(c.speedKmh * 0.621371, g.speedMps * 2.23694)
-                }.first { it > 10.0 }   // OBD or GPS — either proves motion
-                if (panes.left == Widget.CAM_REAR) panes.left = Widget.GAUGES
+        // reverse-lamp wire into the hat yet, and the head unit is
+        // house-battery powered — the app outlives ignition by days, so
+        // "app launch" is the wrong trigger (v1 of this keyed on launch and
+        // never fired again after the install). The ELM327 link IS the key:
+        // its poll loop exits on a dead bus and reconnects ~5 s after key-on,
+        // so each `connected` rising edge marks an ignition cycle
+        // (CanRepository already treats it as a new trip). On every key-on —
+        // and at app launch itself — the left pane shows the rear cam until
+        // the truck first passes 10 mph (the first move is almost always
+        // backing out). Skipped when already moving, so a mid-drive ELM/USB
+        // flap can't cover the gauges; a manual pane change while the cam is
+        // up cancels that cycle's auto-switch (never fight the operator).
+        launch {
+            val app = HelmApp.instance
+            val mph = combine(app.can.state, app.gps.state) { c, g ->
+                maxOf(c.speedKmh * 0.621371, g.speedMps * 2.23694)
             }
+            app.can.state.map { it.connected }.distinctUntilChanged()
+                .onStart { emit(true) }        // app launch counts as a start
+                .collectLatest { up ->         // key-off cancels a pending wait
+                    if (!up || !app.settings.state.value.startupRearCam)
+                        return@collectLatest
+                    if (mph.first() > 10.0) return@collectLatest
+                    panes.left = Widget.CAM_REAR
+                    mph.first { it > 10.0 }    // OBD or GPS — either proves motion
+                    if (panes.left == Widget.CAM_REAR) panes.left = Widget.GAUGES
+                }
         }
         snapshotFlow { Triple(panes.left, panes.right, panes.split) }
             .drop(1)   // skip the restore emission itself

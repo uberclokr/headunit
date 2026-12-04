@@ -51,9 +51,17 @@ auto-detect is used anyway.
 ~10% of hand-calculated tank average; unplugging/replugging the dongle
 recovers within 5 s without app restart.
 
-**Open.** DTC read/clear screen (mode 03/04); PID support probing (0100
-bitmask) instead of blind polling; genuine OBDLink handles higher poll
-rates — make cycle delay adaptive.
+**DTCs (2026-12-04).** Stored codes (mode 03) show under the MPH numeral
+with offline descriptions from `can/DtcCatalog.kt` (specific map →
+per-cylinder patterns → SAE subsystem band, so every code gets a line).
+CLEAR CODES chip = mode 04 via the ELM inject channel, two-tap confirm
+with a 5 s arm window; the next slow-cycle 0101 poll (~1.25 s) confirms
+the clear on screen. Mode 04 also wipes freeze frames and readiness
+monitors — that's the OBD spec.
+
+**Open.** PID support probing (0100 bitmask) instead of blind polling;
+genuine OBDLink handles higher poll rates — make cycle delay adaptive;
+freeze-frame (mode 02) auto-capture into the planned telemetry journal.
 
 ---
 
@@ -342,18 +350,21 @@ Android's own battery indicator reports the house pack.
 FFF1 notify, CRC16, fragment reassembly). `BatteryRepository`: 5 s poll,
 two register maps (`SMART_BATTERY` 5000-range: SOC, signed A, remaining/
 total Ah, cells, temp, runtime estimate; `BT2_CONTROLLER` 0x0100-range).
-`SystemBatteryBridge`: root `dumpsys battery unplug/set ac/set status/set
-level` so BatteryService, the status-bar icon, and all apps see the pack;
-re-pushed only on change; `reset` restores stock.
+`SystemBatteryBridge`: root `dumpsys battery` overrides so BatteryService,
+the status-bar icon, and all apps see the pack; re-pushed only on change;
+`reset` restores stock. Since 2026-12-04 it mirrors the SOC **level only**
+(status pinned to discharging): every solar/alternator charge start was
+firing the OS charging animation on the dash. Charge state lives on the
+power pane.
 
 **Status.** Complete, uncompiled. MAC/kind/deviceId are placeholders.
 Standalone 500 A shunt monitor registers are NOT documented — needs one
 nRF Connect capture if that's the installed unit.
 
 **Acceptance.** SOC in strip within 15 s of boot; survives BLE dropouts
-(8 s reconnect); Android quick-settings % matches pane %; charge bolt
-tracks `charging`; low-SOC Battery Saver behavior decided (keep or
-`low_power_trigger_level 0`).
+(8 s reconnect); Android quick-settings % matches pane %; no OS charging
+animation on charge start/stop; low-SOC Battery Saver behavior decided
+(keep or `low_power_trigger_level 0`).
 
 **Open.** Charge/discharge history sparkline (Room or ring buffer);
 low-SOC alert banner + optional relay shed via IO hat; multi-battery hub

@@ -13,8 +13,7 @@ import java.io.DataOutputStream
  *
  * Requires root (`su`), which you have on the Edge2. Commands used:
  *   dumpsys battery unplug                 # else Android pins level to AC behavior
- *   dumpsys battery set ac 1               # when charging (shows bolt)
- *   dumpsys battery set status 2|3|5       # charging | discharging | full
+ *   dumpsys battery set status 3           # always discharging — see push()
  *   dumpsys battery set level <0-100>
  *
  * Side effects to know about:
@@ -30,20 +29,17 @@ import java.io.DataOutputStream
  */
 class SystemBatteryBridge {
     private var lastLevel = -1
-    private var lastCharging: Boolean? = null
 
     fun push(b: BattState) {
-        if (b.socPct == lastLevel && b.charging == lastCharging) return
-        lastLevel = b.socPct; lastCharging = b.charging
-        val status = when {
-            b.socPct >= 100 -> 5           // BATTERY_STATUS_FULL
-            b.charging      -> 2           // BATTERY_STATUS_CHARGING
-            else            -> 3           // BATTERY_STATUS_DISCHARGING
-        }
+        if (b.socPct == lastLevel) return
+        lastLevel = b.socPct
+        // Level only — charging status is deliberately NOT mirrored. Solar/
+        // alternator charge starts many times a day, and each status 2
+        // transition fired the OS charging animation on the dash (owner veto,
+        // 2026-12-04). Charge state lives on the Helm power pane instead.
         su(
             "dumpsys battery unplug",
-            "dumpsys battery set ac ${if (b.charging) 1 else 0}",
-            "dumpsys battery set status $status",
+            "dumpsys battery set status 3",   // always "discharging": no events
             "dumpsys battery set level ${b.socPct}",
         )
     }

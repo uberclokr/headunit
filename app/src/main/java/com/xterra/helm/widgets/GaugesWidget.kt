@@ -2,12 +2,14 @@ package com.xterra.helm.widgets
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,10 +30,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xterra.helm.HelmApp
+import com.xterra.helm.can.DtcCatalog
 import com.xterra.helm.can.TrendSample
+import kotlinx.coroutines.delay
 import com.xterra.helm.can.VehicleEnergy
 import com.xterra.helm.can.VehicleState
 import com.xterra.helm.ui.theme.HelmColors
@@ -293,12 +299,52 @@ private fun DtcSummary(s: com.xterra.helm.can.VehicleState) {
     Text(if (s.milOn) "⚠ MIL · ${s.dtcCount} DTC" else "${s.dtcCount} DTC",
         style = MaterialTheme.typography.labelSmall, color = HelmColors.Alert)
     Spacer(Modifier.height(3.dp))
-    s.dtcCodes.take(4).forEach {
-        Text(it, style = MaterialTheme.typography.headlineMedium.copy(fontSize = 18.sp),
+    s.dtcCodes.take(4).forEach { code ->
+        Text(code, style = MaterialTheme.typography.headlineMedium.copy(fontSize = 18.sp),
             color = HelmColors.Alert)
+        Text(DtcCatalog.describe(code),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = HelmColors.TextDim, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
     if (s.dtcCodes.size > 4) Text("+${s.dtcCodes.size - 4} more",
         style = MaterialTheme.typography.labelSmall, color = HelmColors.Alert)
+    Spacer(Modifier.height(6.dp))
+    ClearDtcChip()
+}
+
+/**
+ * Mode-04 clear with a two-tap confirm (5 s arm window) — a fat finger must
+ * not wipe freeze frames mid-diagnosis. After the confirmed tap the chip
+ * holds "CLEARING…" until the next DTC poll empties the list (the whole
+ * summary then collapses to DTC OK) or an 8 s timeout re-enables it.
+ */
+@Composable
+private fun ClearDtcChip() {
+    var armed by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) { if (armed) { delay(5_000); armed = false } }
+    LaunchedEffect(clearing) { if (clearing) { delay(8_000); clearing = false } }
+    val label = when {
+        clearing -> "CLEARING…"
+        armed -> "CONFIRM CLEAR"
+        else -> "CLEAR CODES"
+    }
+    val tint = if (armed) HelmColors.Alert else HelmColors.Amber
+    Box(
+        Modifier.clip(RoundedCornerShape(9.dp)).background(HelmColors.Panel)
+            .border(1.dp, tint, RoundedCornerShape(9.dp))
+            .clickable(enabled = !clearing) {
+                if (!armed) armed = true
+                else {
+                    armed = false; clearing = true
+                    HelmApp.instance.can.clearDtcs()
+                }
+            }
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = tint)
+    }
 }
 
 @Composable

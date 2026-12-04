@@ -105,6 +105,15 @@ class CanRepository(context: Context) {
     /** Pass-through to the ELM debug console (see VehicleService). */
     fun injectElm(cmds: String) = elm.inject(cmds)
 
+    /**
+     * Mode 04: clears stored DTCs, freeze frames AND readiness monitors
+     * (that's the OBD spec, not a choice). Runs through the inject channel
+     * so it lands between poll cycles; the next slow-cycle 0101 poll
+     * (~1.25 s) refreshes [state] with the post-clear truth — no optimistic
+     * state update here on purpose.
+     */
+    fun clearDtcs() = elm.inject("04")
+
     private fun merge(p: Elm327Manager.Sample) {
         val prev = _state.value
         val inst = mpg.instantMpg(p.mafGs, p.speedKmh)

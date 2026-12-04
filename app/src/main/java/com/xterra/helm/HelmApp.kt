@@ -44,6 +44,8 @@ class HelmApp : Application() {
     lateinit var nav: com.xterra.helm.nav.route.NavRepository
     lateinit var vnc: com.xterra.helm.system.VncManager
         private set
+    lateinit var rpmVol: com.xterra.helm.media.RpmVolume
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -64,6 +66,7 @@ class HelmApp : Application() {
         lora = com.xterra.helm.lora.LoraRepository(this)
         nav = com.xterra.helm.nav.route.NavRepository(this)
         vnc = com.xterra.helm.system.VncManager()
+        rpmVol = com.xterra.helm.media.RpmVolume(this).also { it.start() }
         // Kick the always-on vehicle service (CAN poll + reverse watch).
         startForegroundService(Intent(this, VehicleService::class.java))
     }

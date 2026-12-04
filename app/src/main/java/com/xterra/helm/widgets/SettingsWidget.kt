@@ -157,6 +157,35 @@ fun SettingsWidget() {
         }
 
         Spacer(Modifier.height(10.dp))
+        Text("RPM VOLUME  (cabin-noise compensation)",
+            style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
+        // Volume follows the tach between two set-points (media/RpmVolume.kt).
+        // A manual volume change while driving trims the whole curve for the
+        // rest of the ignition cycle. Quick toggle also lives on the dock.
+        var rvLowRpm by remember(s.rpmVolLowRpm) { mutableStateOf(s.rpmVolLowRpm.toString()) }
+        var rvLowPct by remember(s.rpmVolLowPct) { mutableStateOf(s.rpmVolLowPct.toString()) }
+        var rvHighRpm by remember(s.rpmVolHighRpm) { mutableStateOf(s.rpmVolHighRpm.toString()) }
+        var rvHighPct by remember(s.rpmVolHighPct) { mutableStateOf(s.rpmVolHighPct.toString()) }
+        Btn(if (s.rpmVolEnabled) "RPM VOLUME ON — volume follows the tach"
+            else "RPM VOLUME OFF — volume is manual",
+            primary = s.rpmVolEnabled) {
+            HelmApp.instance.settings.setRpmVolume(!s.rpmVolEnabled,
+                s.rpmVolLowRpm, s.rpmVolLowPct, s.rpmVolHighRpm, s.rpmVolHighPct)
+        }
+        Field("Idle RPM (lower set-point)", rvLowRpm, KeyboardType.Number) { rvLowRpm = it }
+        Field("Volume at idle (%)", rvLowPct, KeyboardType.Number) { rvLowPct = it }
+        Field("Upper RPM", rvHighRpm, KeyboardType.Number) { rvHighRpm = it }
+        Field("Volume at upper RPM (%)", rvHighPct, KeyboardType.Number) { rvHighPct = it }
+        Btn("SAVE", primary = true) {
+            val lr = rvLowRpm.trim().toIntOrNull() ?: 700
+            val lp = rvLowPct.trim().toIntOrNull() ?: 45
+            val hr = rvHighRpm.trim().toIntOrNull() ?: 2000
+            val hp = rvHighPct.trim().toIntOrNull() ?: 75
+            HelmApp.instance.settings.setRpmVolume(s.rpmVolEnabled, lr, lp, hr, hp)
+            status = "RPM volume curve saved — $lp% @ $lr RPM → $hp% @ $hr RPM"
+        }
+
+        Spacer(Modifier.height(10.dp))
         Text("REVERSE CAMERA",
             style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
         Btn(if (s.revMirror) "OVERLAY MIRRORED (rear-view sense) — tap to unmirror"

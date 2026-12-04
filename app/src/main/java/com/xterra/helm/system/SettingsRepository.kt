@@ -67,6 +67,16 @@ data class HelmSettings(
     val vncTimeoutMin: Int = 5,
     // RTL-SDR crystal correction in ppm, measured by the SDR pane's AUTO.
     val sdrPpm: Int = 0,
+    // RPM-compensated volume: cabin noise tracks engine RPM (through gearing,
+    // unlike road speed), so media volume interpolates linearly between a
+    // baseline at [rpmVolLowRpm] and a ceiling at [rpmVolHighRpm]. A manual
+    // volume change while driving becomes a trim offset on the whole curve
+    // for the rest of the ignition cycle (media/RpmVolume.kt).
+    val rpmVolEnabled: Boolean = true,
+    val rpmVolLowRpm: Int = 700,
+    val rpmVolLowPct: Int = 45,
+    val rpmVolHighRpm: Int = 2000,
+    val rpmVolHighPct: Int = 75,
     // Last GPS fix ("lat,lon"), written by GpsRepository after real movement.
     // The map opens its camera here on cold start, so it renders tiles for
     // where the truck actually is (ambient-cached) instead of streaming a
@@ -123,6 +133,11 @@ class SettingsRepository(context: Context) {
             vncGuard = p[VNC_GUARD] ?: HelmSettings().vncGuard,
             vncTimeoutMin = p[VNC_TIMEOUT] ?: HelmSettings().vncTimeoutMin,
             sdrPpm = p[SDR_PPM] ?: HelmSettings().sdrPpm,
+            rpmVolEnabled = p[RV_ENABLED] ?: HelmSettings().rpmVolEnabled,
+            rpmVolLowRpm = p[RV_LOW_RPM] ?: HelmSettings().rpmVolLowRpm,
+            rpmVolLowPct = p[RV_LOW_PCT] ?: HelmSettings().rpmVolLowPct,
+            rpmVolHighRpm = p[RV_HIGH_RPM] ?: HelmSettings().rpmVolHighRpm,
+            rpmVolHighPct = p[RV_HIGH_PCT] ?: HelmSettings().rpmVolHighPct,
             lastFix = p[LAST_FIX] ?: "",
         )
     }
@@ -194,6 +209,21 @@ class SettingsRepository(context: Context) {
         scope.launch { ds.edit { it[SDR_PPM] = ppm.coerceIn(-300, 300) } }
     }
 
+    fun setRpmVolume(enabled: Boolean, lowRpm: Int, lowPct: Int, highRpm: Int, highPct: Int) {
+        scope.launch {
+            // Upper point must sit meaningfully above the lower one or the
+            // interpolation slope goes vertical/negative.
+            val lo = lowRpm.coerceIn(400, 3000)
+            ds.edit {
+                it[RV_ENABLED] = enabled
+                it[RV_LOW_RPM] = lo
+                it[RV_LOW_PCT] = lowPct.coerceIn(0, 100)
+                it[RV_HIGH_RPM] = highRpm.coerceIn(lo + 200, 6000)
+                it[RV_HIGH_PCT] = highPct.coerceIn(0, 100)
+            }
+        }
+    }
+
     fun setLastFix(lat: Double, lon: Double) {
         // Locale.US: a comma decimal separator would corrupt the "lat,lon" split.
         scope.launch {
@@ -235,6 +265,11 @@ class SettingsRepository(context: Context) {
         private val VNC_GUARD = booleanPreferencesKey("vnc_guard")
         private val VNC_TIMEOUT = intPreferencesKey("vnc_timeout_min")
         private val SDR_PPM = intPreferencesKey("sdr_ppm")
+        private val RV_ENABLED = booleanPreferencesKey("rpm_vol_enabled")
+        private val RV_LOW_RPM = intPreferencesKey("rpm_vol_low_rpm")
+        private val RV_LOW_PCT = intPreferencesKey("rpm_vol_low_pct")
+        private val RV_HIGH_RPM = intPreferencesKey("rpm_vol_high_rpm")
+        private val RV_HIGH_PCT = intPreferencesKey("rpm_vol_high_pct")
         private val LAST_FIX = stringPreferencesKey("last_fix")
         private val ZOOMS = listOf(
             doublePreferencesKey("nav_zoom_1"),

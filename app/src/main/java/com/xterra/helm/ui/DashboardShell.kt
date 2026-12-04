@@ -440,6 +440,26 @@ private fun VolumeGroup() {
             color = HelmColors.Cyan, modifier = Modifier.widthIn(min = 40.dp))
         VolBtn(Icons.Filled.Add, enabled = true) { bump(true) }
 
+        // RPM-volume toggle (media/RpmVolume.kt): lit = volume follows the
+        // tach; the curve itself is set in Settings → RPM VOLUME.
+        val set by HelmApp.instance.settings.state.collectAsState()
+        Box(
+            Modifier.clip(RoundedCornerShape(9.dp))
+                .background(if (set.rpmVolEnabled) HelmColors.Amber.copy(alpha = 0.18f)
+                            else Color.Transparent)
+                .border(1.dp, if (set.rpmVolEnabled) HelmColors.Amber else HelmColors.PanelEdge,
+                    RoundedCornerShape(9.dp))
+                .clickable {
+                    HelmApp.instance.settings.setRpmVolume(!set.rpmVolEnabled,
+                        set.rpmVolLowRpm, set.rpmVolLowPct,
+                        set.rpmVolHighRpm, set.rpmVolHighPct)
+                }
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+        ) {
+            Text("AUTO", style = MaterialTheme.typography.labelSmall,
+                color = if (set.rpmVolEnabled) HelmColors.Amber else HelmColors.TextDim)
+        }
+
         Box(Modifier.width(1.dp).height(34.dp).background(HelmColors.PanelEdge))
 
         VolBtn(Icons.Filled.SkipPrevious, enabled = hasSession) { repo.prev(np.packageName) }

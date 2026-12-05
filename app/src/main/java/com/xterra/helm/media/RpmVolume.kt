@@ -54,6 +54,35 @@ class RpmVolume(context: Context) {
         scope.launch { while (true) { runCatching { tick() }; delay(1_000) } }
     }
 
+    /**
+     * Dock −/+ while steering: move the ANCHOR one stream step and apply the
+     * result immediately — a user tap must not wait for the next tick (the
+     * 1 Hz re-derive lag read as "the buttons are slow"). Raising is clamped
+     * so base + FULL boost never exceeds 100%: headroom for the boost is
+     * reserved up front instead of silently saturating at high RPM.
+     * Synchronized against [tick] — both mutate basePct/lastAppliedIdx.
+     */
+    @Synchronized
+    fun bumpBase(up: Boolean) {
+        val s = HelmApp.instance.settings.state.value
+        val boost = _anchor.value?.boostPct ?: 0
+        if (basePct < 0)
+            basePct = (pct(am.getStreamVolume(AudioManager.STREAM_MUSIC)) - boost)
+                .coerceIn(0, 100)
+        val capIdx = maxIdx * (100 - s.rpmVolBoostPct) / 100
+        val curIdx = (basePct * maxIdx + 50) / 100
+        // Never raise past the cap, but never JUMP DOWN to it either (the cap
+        // can move under an already-higher base when settings change).
+        val baseIdx = if (up) (curIdx + 1).coerceAtMost(maxOf(capIdx, curIdx))
+                      else (curIdx - 1).coerceAtLeast(0)
+        basePct = pct(baseIdx)
+        val next = (((basePct + boost).coerceIn(0, 100)) * maxIdx + 50) / 100
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, next.coerceIn(0, maxIdx), 0)
+        lastAppliedIdx = next.coerceIn(0, maxIdx)
+        _anchor.value = Anchor(basePct, boost)
+    }
+
+    @Synchronized
     private fun tick() {
         val s = HelmApp.instance.settings.state.value
         val v = HelmApp.instance.can.state.value

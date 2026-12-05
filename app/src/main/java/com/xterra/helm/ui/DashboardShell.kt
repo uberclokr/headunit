@@ -421,9 +421,26 @@ private fun VolumeGroup() {
     var vol by remember { mutableStateOf(volPct(am, music)) }
     LaunchedEffect(Unit) { while (true) { vol = volPct(am, music); delay(1500) } }
     fun bump(up: Boolean) {
-        am.adjustStreamVolume(music,
-            if (up) android.media.AudioManager.ADJUST_RAISE
-            else android.media.AudioManager.ADJUST_LOWER, 0)
+        val rv = HelmApp.instance.rpmVol
+        if (rv.anchor.value != null) {
+            // Auto volume is steering: the buttons move the BASELINE one
+            // stream step, applied synchronously (display + audio react on
+            // the tap, not on the controller's next 1 Hz tick), raise capped
+            // so base + full boost stays ≤ 100%.
+            rv.bumpBase(up)
+        } else {
+            // Manual path — but while AUTO is enabled, cap raises the same
+            // way, or a parked 100% becomes a zero-headroom baseline the
+            // moment the engine starts steering.
+            val s = HelmApp.instance.settings.state.value
+            val maxIdx = am.getStreamMaxVolume(music)
+            val capIdx = if (s.rpmVolEnabled)
+                maxIdx * (100 - s.rpmVolBoostPct) / 100 else maxIdx
+            val cur = am.getStreamVolume(music)
+            val next = if (up) (cur + 1).coerceAtMost(maxOf(capIdx, cur))
+                       else (cur - 1).coerceAtLeast(0)
+            am.setStreamVolume(music, next, 0)
+        }
         vol = volPct(am, music)
     }
     val repo = HelmApp.instance.media

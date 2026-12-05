@@ -212,7 +212,15 @@ fun NavMap() {
         }
         true
     }
-    val mapView = remember { MapView(ctx).apply { onCreate(null) } }
+    // Dark surface from the first frame: the default foregroundLoadColor is
+    // WHITE, which flashbangs the cab every time the pane opens at night. The
+    // style also carries a dark background layer so unloaded tiles match.
+    val mapView = remember {
+        MapView(ctx, org.maplibre.android.maps.MapLibreMapOptions
+            .createFromAttributes(ctx)
+            .foregroundLoadColor(android.graphics.Color.parseColor("#0B0F14")))
+            .apply { onCreate(null) }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, event ->

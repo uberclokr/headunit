@@ -375,7 +375,11 @@ private fun Dock(panes: PaneManager) {
         listOf(Widget.MAP, Widget.MEDIA, Widget.GAUGES, Widget.CAM_REAR,
                Widget.SDR, Widget.NET).forEach { w ->
             DockChip(w.label, active = panes.left == w || panes.right == w) {
-                if (panes.right != null) panes.right = w else panes.left = w
+                // Chips drive the PRIMARY (left) pane in split view (owner
+                // spec 2026-12-05). Tapping the widget that's already on the
+                // right swaps the panes instead, so one widget never shows
+                // in both panes at once.
+                if (panes.right == w) panes.swap() else panes.left = w
             }
         }
         // No external-app chips here (owner spec 2026-12-04): Plex and

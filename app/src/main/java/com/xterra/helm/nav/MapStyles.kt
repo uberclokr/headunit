@@ -100,6 +100,8 @@ object MapStyles {
         }
       },
       "layers": [
+        { "id": "bg", "type": "background",
+          "paint": { "background-color": "#0b0f14" } },
         { "id": "base", "type": "raster", ${if (night) nightPaint(base) else ""} "source": "base" },
         { "id": "hillshade", "type": "hillshade", "source": "dem",
           "paint": { "hillshade-exaggeration": 0.25,

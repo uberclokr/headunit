@@ -18,8 +18,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -104,6 +109,8 @@ fun NavMap() {
     // Offline region-download progress text (region management lives in Settings).
     var cacheMsg by remember { mutableStateOf<String?>(null) }
     var cachePanelOpen by remember { mutableStateOf(false) }
+    // Waypoint manager list (the ⌖ chip opens it).
+    var wpPanelOpen by remember { mutableStateOf(false) }
     // Address / business search (online geocode → offline route).
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -295,6 +302,19 @@ fun NavMap() {
         // top clusters drop below the turn banner (narrow split panes overlap
         // otherwise) — measured height, so it tracks the banner's actual size.
         val topInset = if (bannerH > 0.dp) bannerH + 6.dp else 10.dp
+        // MapLibre's compass defaults to the top-right corner — exactly under
+        // the base-layer chip row — so push it down below the chips (and below
+        // the turn banner while navigating). Margins are px, hence the density
+        // dance; 38dp ≈ chip height + gap.
+        val density = LocalDensity.current
+        LaunchedEffect(mapRef.value, topInset) {
+            mapRef.value?.uiSettings?.setCompassMargins(
+                with(density) { 10.dp.toPx() }.toInt(),
+                with(density) { (topInset + 38.dp).toPx() }.toInt(),
+                with(density) { 10.dp.toPx() }.toInt(),
+                0,
+            )
+        }
         // Top-right: base-layer row only.
         Row(
             Modifier.align(Alignment.TopEnd)
@@ -318,8 +338,25 @@ fun NavMap() {
                 searchOpen = !searchOpen; if (!searchOpen) { query = ""; results = emptyList() }
             }
             val n = pois.features()?.size ?: 0
-            LayerChip(if (n == 0) "⌖ long-press to drop WP" else "⌖ $n WP", active = false) {}
+            LayerChip(if (n == 0) "⌖ long-press to drop WP" else "⌖ $n WP",
+                active = wpPanelOpen) { if (n > 0) wpPanelOpen = !wpPanelOpen }
         }
+
+        if (wpPanelOpen) WaypointPanel(
+            pois = pois, gps = gps,
+            onGoto = { id, name, lat, lon ->
+                // Deliberate camera move: looking at a waypoint breaks
+                // tracking (◎ ME re-locks), and the edit card opens on it.
+                mapRef.value?.let {
+                    it.animateCamera(CameraUpdateFactory.newLatLngZoom(
+                        LatLng(lat, lon), it.cameraPosition.zoom.coerceAtLeast(12.0)))
+                }
+                selected = id to name
+                wpPanelOpen = false
+            },
+            onDelete = { HelmApp.instance.poi.remove(it) },
+            onClose = { wpPanelOpen = false },
+        )
 
         // Bottom-left: offline-cache capture — opens a detail/size chooser (frame
         // the area first by zooming out). Region/graph management: Settings.
@@ -835,6 +872,93 @@ private fun BoxScope.CachePanel(
     }
 }
 
+
+/**
+ * Waypoint manager, opened from the ⌖ chip: every stored waypoint with its
+ * category color, distance from the current fix, and a ✕ to delete it on the
+ * spot (the store persists immediately). Tapping a row flies the camera there
+ * and opens the edit card. Scrolls past ~8 rows so a long trail log still fits.
+ */
+@Composable
+private fun BoxScope.WaypointPanel(
+    pois: FeatureCollection, gps: GpsFix,
+    onGoto: (id: String, name: String, lat: Double, lon: Double) -> Unit,
+    onDelete: (String) -> Unit, onClose: () -> Unit,
+) {
+    val feats = pois.features().orEmpty()
+    Column(
+        Modifier.align(Alignment.TopStart).padding(10.dp)
+            .widthIn(min = 280.dp, max = 380.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(HelmColors.Panel.copy(alpha = 0.96f))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("WAYPOINTS · ${feats.size}", style = MaterialTheme.typography.titleSmall,
+                color = HelmColors.Amber, modifier = Modifier.weight(1f))
+            Text("✕", color = HelmColors.TextDim,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                    .clickable { onClose() }.padding(horizontal = 8.dp, vertical = 2.dp))
+        }
+        if (feats.isEmpty()) {
+            Text("no waypoints — long-press the map to drop one",
+                style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+            return
+        }
+        Column(
+            Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            feats.forEach { f ->
+                val id = f.getStringProperty("id") ?: return@forEach
+                val name = f.getStringProperty("name") ?: ""
+                val kind = f.getStringProperty("kind") ?: PoiStore.KIND_WP
+                val pt = f.geometry() as? org.maplibre.geojson.Point ?: return@forEach
+                val dotColor = when (kind) {
+                    PoiStore.KIND_FUEL -> Color(0xFFFF6A3D)
+                    PoiStore.KIND_BASE -> Color(0xFF7FD7E8)
+                    else -> Color(0xFFFFB454)
+                }
+                val distMi = if (gps.hasFix)
+                    com.xterra.helm.nav.route.Navigator.haversine(
+                        gps.lat, gps.lon, pt.latitude(), pt.longitude()) / 1609.344
+                else null
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(HelmColors.Glass, RoundedCornerShape(8.dp)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier.weight(1f)
+                            .clickable { onGoto(id, name, pt.latitude(), pt.longitude()) }
+                            .padding(start = 10.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
+                        Column {
+                            Text(name.ifBlank { "(unnamed)" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = HelmColors.Text)
+                            Text(kind.uppercase() +
+                                    (distMi?.let { " · %.1f mi".format(it) } ?: ""),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HelmColors.TextDim)
+                        }
+                    }
+                    // Big tap target for a gloved finger; deletion is immediate
+                    // (the store writes through), no confirm step by design.
+                    Text("✕", style = MaterialTheme.typography.bodyMedium,
+                        color = HelmColors.Text,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable { onDelete(id) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp))
+                }
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

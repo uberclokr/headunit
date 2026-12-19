@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -104,6 +105,19 @@ private val Context.dataStore by preferencesDataStore(
 class SettingsRepository(context: Context) {
     private val ds = context.dataStore
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appContext = context.applicationContext
+
+    init {
+        // Refresh the torn-file shadow copy (PrefsGuard) after the first
+        // successful read and every settings change, debounced to coalesce
+        // bursts. ds.data only emits after the file is safely on disk, so
+        // the snapshot is always of a complete file.
+        scope.launch {
+            ds.data.debounce(3_000).collect {
+                PrefsGuard.backup(appContext, "helm_settings")
+            }
+        }
+    }
 
     private val mapped = ds.data.map { p ->
         HelmSettings(

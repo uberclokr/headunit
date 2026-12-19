@@ -50,6 +50,11 @@ class HelmApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        // FIRST, before any DataStore opens: swap in the shadow copy if a
+        // power cut tore helm_settings since last run. Order matters — once
+        // DataStore reads a torn file, the corruption handler has already
+        // replaced it with defaults (how the Renogy MAC vanished, 2026-12).
+        com.xterra.helm.system.PrefsGuard.repair(this, "helm_settings")
         can = CanRepository(this)
         media = MediaRepository(this)
         cameras = CameraRegistry(this)

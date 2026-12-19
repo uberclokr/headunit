@@ -37,6 +37,18 @@ data class HelmSettings(
     // Mirror the reverse-overlay image (true rear-view-mirror sense). The
     // Viofo records the rear un-mirrored; flip to taste on first drive.
     val revMirror: Boolean = true,
+    // Backup-guide overlay on the rear camera (cameras/GuideLines.kt). All
+    // values are % of the video frame, so the guides stretch with the image
+    // between half-pane / full-pane / reverse overlay. Curvature bows the
+    // rails outward (+) to match the wide-angle lens; offset shifts the whole
+    // trapezoid sideways (+ = right in the unmirrored image) for an off-center
+    // camera mount. Calibrate once against cones behind the truck.
+    val revGuide: Boolean = true,
+    val revGuideBottomPct: Int = 70,
+    val revGuideTopPct: Int = 30,
+    val revGuideHeightPct: Int = 45,
+    val revGuideOffsetPct: Int = 0,
+    val revGuideCurvePct: Int = 0,
     // Cold-start backup cam: no reverse-lamp wire on this truck, so at app
     // start the left pane shows the rear camera until the truck first passes
     // 10 mph (backing out of a spot is the usual first move).
@@ -133,6 +145,12 @@ class SettingsRepository(context: Context) {
             paneRight = p[PANE_R] ?: HelmSettings().paneRight,
             paneSplit = p[PANE_SPLIT] ?: HelmSettings().paneSplit,
             revMirror = p[REV_MIRROR] ?: HelmSettings().revMirror,
+            revGuide = p[RG_ON] ?: HelmSettings().revGuide,
+            revGuideBottomPct = p[RG_BOTTOM] ?: HelmSettings().revGuideBottomPct,
+            revGuideTopPct = p[RG_TOP] ?: HelmSettings().revGuideTopPct,
+            revGuideHeightPct = p[RG_HEIGHT] ?: HelmSettings().revGuideHeightPct,
+            revGuideOffsetPct = p[RG_OFFSET] ?: HelmSettings().revGuideOffsetPct,
+            revGuideCurvePct = p[RG_CURVE] ?: HelmSettings().revGuideCurvePct,
             startupRearCam = p[STARTUP_REAR_CAM] ?: HelmSettings().startupRearCam,
             hotspotSsid = p[HS_SSID] ?: HelmSettings().hotspotSsid,
             hotspotPass = p[HS_PASS] ?: HelmSettings().hotspotPass,
@@ -175,6 +193,22 @@ class SettingsRepository(context: Context) {
 
     fun setRevMirror(on: Boolean) {
         scope.launch { ds.edit { it[REV_MIRROR] = on } }
+    }
+
+    fun setRevGuide(
+        enabled: Boolean, bottomPct: Int, topPct: Int,
+        heightPct: Int, offsetPct: Int, curvePct: Int,
+    ) {
+        scope.launch {
+            ds.edit {
+                it[RG_ON] = enabled
+                it[RG_BOTTOM] = bottomPct.coerceIn(10, 100)
+                it[RG_TOP] = topPct.coerceIn(5, 100)
+                it[RG_HEIGHT] = heightPct.coerceIn(10, 90)
+                it[RG_OFFSET] = offsetPct.coerceIn(-30, 30)
+                it[RG_CURVE] = curvePct.coerceIn(-50, 50)
+            }
+        }
     }
 
     fun setStartupRearCam(on: Boolean) {
@@ -263,6 +297,12 @@ class SettingsRepository(context: Context) {
         private val PANE_R = stringPreferencesKey("pane_right")
         private val PANE_SPLIT = floatPreferencesKey("pane_split")
         private val REV_MIRROR = booleanPreferencesKey("rev_mirror")
+        private val RG_ON = booleanPreferencesKey("rev_guide")
+        private val RG_BOTTOM = intPreferencesKey("rev_guide_bottom")
+        private val RG_TOP = intPreferencesKey("rev_guide_top")
+        private val RG_HEIGHT = intPreferencesKey("rev_guide_height")
+        private val RG_OFFSET = intPreferencesKey("rev_guide_offset")
+        private val RG_CURVE = intPreferencesKey("rev_guide_curve")
         private val STARTUP_REAR_CAM = booleanPreferencesKey("startup_rear_cam")
         private val HS_SSID = stringPreferencesKey("hotspot_ssid")
         private val HS_PASS = stringPreferencesKey("hotspot_pass")

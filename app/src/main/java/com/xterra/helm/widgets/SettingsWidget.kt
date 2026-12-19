@@ -200,6 +200,55 @@ fun SettingsWidget() {
         }
 
         Spacer(Modifier.height(10.dp))
+        Text("BACKUP GUIDE LINES",
+            style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
+        // All values are % of the video frame, so the guides stretch with the
+        // image between half-pane and full-pane. Preview below tracks the
+        // fields live; SAVE persists and applies to the CAM pane + reverse
+        // overlay. Calibrate against cones behind the truck.
+        var rgBot by remember(s.revGuideBottomPct) { mutableStateOf(s.revGuideBottomPct.toString()) }
+        var rgTop by remember(s.revGuideTopPct) { mutableStateOf(s.revGuideTopPct.toString()) }
+        var rgHgt by remember(s.revGuideHeightPct) { mutableStateOf(s.revGuideHeightPct.toString()) }
+        var rgOff by remember(s.revGuideOffsetPct) { mutableStateOf(s.revGuideOffsetPct.toString()) }
+        var rgCrv by remember(s.revGuideCurvePct) { mutableStateOf(s.revGuideCurvePct.toString()) }
+        Btn(if (s.revGuide) "GUIDE LINES ON — tap to hide"
+            else "GUIDE LINES OFF — tap to show", primary = s.revGuide) {
+            HelmApp.instance.settings.setRevGuide(!s.revGuide, s.revGuideBottomPct,
+                s.revGuideTopPct, s.revGuideHeightPct, s.revGuideOffsetPct, s.revGuideCurvePct)
+        }
+        Field("Bottom width (% of frame, 10–100)", rgBot, KeyboardType.Number) { rgBot = it }
+        Field("Top width (% of frame, 5–100)", rgTop, KeyboardType.Number) { rgTop = it }
+        Field("Reach (% of frame height, 10–90)", rgHgt, KeyboardType.Number) { rgHgt = it }
+        Field("Lateral offset (−30…30, + = right)", rgOff, KeyboardType.Number) { rgOff = it }
+        Field("Curvature (−50…50, + bows outward)", rgCrv, KeyboardType.Number) { rgCrv = it }
+        val rgPreview = s.copy(
+            revGuideBottomPct = (rgBot.trim().toIntOrNull() ?: s.revGuideBottomPct).coerceIn(10, 100),
+            revGuideTopPct = (rgTop.trim().toIntOrNull() ?: s.revGuideTopPct).coerceIn(5, 100),
+            revGuideHeightPct = (rgHgt.trim().toIntOrNull() ?: s.revGuideHeightPct).coerceIn(10, 90),
+            revGuideOffsetPct = (rgOff.trim().toIntOrNull() ?: s.revGuideOffsetPct).coerceIn(-30, 30),
+            revGuideCurvePct = (rgCrv.trim().toIntOrNull() ?: s.revGuideCurvePct).coerceIn(-50, 50),
+        )
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(8.dp)).background(HelmColors.Glass),
+        ) {
+            com.xterra.helm.cameras.RearGuideOverlay(rgPreview)
+            Text("preview (16:9 frame)", style = MaterialTheme.typography.labelSmall,
+                color = HelmColors.TextDim,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp))
+        }
+        Btn("SAVE", primary = true) {
+            HelmApp.instance.settings.setRevGuide(
+                s.revGuide,
+                rgBot.trim().toIntOrNull() ?: s.revGuideBottomPct,
+                rgTop.trim().toIntOrNull() ?: s.revGuideTopPct,
+                rgHgt.trim().toIntOrNull() ?: s.revGuideHeightPct,
+                rgOff.trim().toIntOrNull() ?: s.revGuideOffsetPct,
+                rgCrv.trim().toIntOrNull() ?: s.revGuideCurvePct)
+            status = "guide lines saved — check the CAM pane with the camera live"
+        }
+
+        Spacer(Modifier.height(10.dp))
         OfflineCacheSection()
 
         Spacer(Modifier.height(10.dp))

@@ -9,7 +9,10 @@ import android.graphics.PixelFormat
 import android.os.IBinder
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
@@ -62,7 +65,11 @@ class ReverseOverlayService : LifecycleService(), SavedStateRegistryOwner {
                 HelmTheme {
                     val settings = HelmApp.instance.settings.state
                         .collectAsState().value
-                    CamView(cam.url, lowLatency = true, mirror = settings.revMirror)
+                    Box(Modifier.fillMaxSize()) {
+                        CamView(cam.url, lowLatency = true, mirror = settings.revMirror)
+                        if (settings.revGuide)
+                            RearGuideOverlay(settings, mirror = settings.revMirror)
+                    }
                 }
             }
         }

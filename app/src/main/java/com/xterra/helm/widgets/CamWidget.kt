@@ -38,6 +38,7 @@ fun CamWidget() {
     // not a Viofo channel — so it's a mode toggle, not a channel switch.
     var thermal by remember { mutableStateOf(false) }
     val cam = HelmApp.instance.cameras.byId("rear")
+    val s by HelmApp.instance.settings.state.collectAsState()
 
     Box(Modifier.fillMaxSize()) {
         when {
@@ -63,6 +64,11 @@ fun CamWidget() {
                 modifier = Modifier.align(Alignment.Center),
             )
         }
+        // Backup guides only over the LIVE rear channel — never clips,
+        // thermal, or the other Viofo channels.
+        if (s.revGuide && playUrl == null && !thermal && !showClips &&
+            link.reachable && cam != null && ch == ViofoLocator.CH_REAR)
+            com.xterra.helm.cameras.RearGuideOverlay(s, mirror = mirror)
         if (playUrl == null) {
             Row(
                 Modifier.align(Alignment.TopEnd).padding(10.dp),

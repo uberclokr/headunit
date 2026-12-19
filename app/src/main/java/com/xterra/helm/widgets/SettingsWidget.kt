@@ -9,6 +9,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -203,30 +205,37 @@ fun SettingsWidget() {
         Text("BACKUP GUIDE LINES",
             style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
         // All values are % of the video frame, so the guides stretch with the
-        // image between half-pane and full-pane. Preview below tracks the
-        // fields live; SAVE persists and applies to the CAM pane + reverse
-        // overlay. Calibrate against cones behind the truck.
-        var rgBot by remember(s.revGuideBottomPct) { mutableStateOf(s.revGuideBottomPct.toString()) }
-        var rgTop by remember(s.revGuideTopPct) { mutableStateOf(s.revGuideTopPct.toString()) }
-        var rgHgt by remember(s.revGuideHeightPct) { mutableStateOf(s.revGuideHeightPct.toString()) }
-        var rgOff by remember(s.revGuideOffsetPct) { mutableStateOf(s.revGuideOffsetPct.toString()) }
-        var rgCrv by remember(s.revGuideCurvePct) { mutableStateOf(s.revGuideCurvePct.toString()) }
+        // image between half-pane and full-pane. Sliders apply live (persist
+        // on release) — the preview below and any live rear view track the
+        // drag. Calibrate against cones behind the truck.
+        var rgBot by remember(s.revGuideBottomPct) { mutableStateOf(s.revGuideBottomPct) }
+        var rgTop by remember(s.revGuideTopPct) { mutableStateOf(s.revGuideTopPct) }
+        var rgHgt by remember(s.revGuideHeightPct) { mutableStateOf(s.revGuideHeightPct) }
+        var rgOff by remember(s.revGuideOffsetPct) { mutableStateOf(s.revGuideOffsetPct) }
+        var rgCrv by remember(s.revGuideCurvePct) { mutableStateOf(s.revGuideCurvePct) }
+        val saveGuides = {
+            HelmApp.instance.settings.setRevGuide(
+                s.revGuide, rgBot, rgTop, rgHgt, rgOff, rgCrv)
+        }
         Btn(if (s.revGuide) "GUIDE LINES ON — tap to hide"
             else "GUIDE LINES OFF — tap to show", primary = s.revGuide) {
-            HelmApp.instance.settings.setRevGuide(!s.revGuide, s.revGuideBottomPct,
-                s.revGuideTopPct, s.revGuideHeightPct, s.revGuideOffsetPct, s.revGuideCurvePct)
+            HelmApp.instance.settings.setRevGuide(!s.revGuide,
+                rgBot, rgTop, rgHgt, rgOff, rgCrv)
         }
-        Field("Bottom width (% of frame, 10–100)", rgBot, KeyboardType.Number) { rgBot = it }
-        Field("Top width (% of frame, 5–100)", rgTop, KeyboardType.Number) { rgTop = it }
-        Field("Reach (% of frame height, 10–90)", rgHgt, KeyboardType.Number) { rgHgt = it }
-        Field("Lateral offset (−30…30, + = right)", rgOff, KeyboardType.Number) { rgOff = it }
-        Field("Curvature (−50…50, + bows outward)", rgCrv, KeyboardType.Number) { rgCrv = it }
+        GuideSlider("Bottom width", rgBot, 10..100, "%",
+            onChange = { rgBot = it }, onDone = saveGuides)
+        GuideSlider("Top width", rgTop, 5..100, "%",
+            onChange = { rgTop = it }, onDone = saveGuides)
+        GuideSlider("Reach (up the frame)", rgHgt, 10..90, "%",
+            onChange = { rgHgt = it }, onDone = saveGuides)
+        GuideSlider("Lateral offset (+ = right)", rgOff, -30..30, "",
+            onChange = { rgOff = it }, onDone = saveGuides)
+        GuideSlider("Curvature (+ bows outward)", rgCrv, -50..50, "",
+            onChange = { rgCrv = it }, onDone = saveGuides)
         val rgPreview = s.copy(
-            revGuideBottomPct = (rgBot.trim().toIntOrNull() ?: s.revGuideBottomPct).coerceIn(10, 100),
-            revGuideTopPct = (rgTop.trim().toIntOrNull() ?: s.revGuideTopPct).coerceIn(5, 100),
-            revGuideHeightPct = (rgHgt.trim().toIntOrNull() ?: s.revGuideHeightPct).coerceIn(10, 90),
-            revGuideOffsetPct = (rgOff.trim().toIntOrNull() ?: s.revGuideOffsetPct).coerceIn(-30, 30),
-            revGuideCurvePct = (rgCrv.trim().toIntOrNull() ?: s.revGuideCurvePct).coerceIn(-50, 50),
+            revGuideBottomPct = rgBot, revGuideTopPct = rgTop,
+            revGuideHeightPct = rgHgt, revGuideOffsetPct = rgOff,
+            revGuideCurvePct = rgCrv,
         )
         Box(
             Modifier.fillMaxWidth().aspectRatio(16f / 9f)
@@ -236,16 +245,6 @@ fun SettingsWidget() {
             Text("preview (16:9 frame)", style = MaterialTheme.typography.labelSmall,
                 color = HelmColors.TextDim,
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp))
-        }
-        Btn("SAVE", primary = true) {
-            HelmApp.instance.settings.setRevGuide(
-                s.revGuide,
-                rgBot.trim().toIntOrNull() ?: s.revGuideBottomPct,
-                rgTop.trim().toIntOrNull() ?: s.revGuideTopPct,
-                rgHgt.trim().toIntOrNull() ?: s.revGuideHeightPct,
-                rgOff.trim().toIntOrNull() ?: s.revGuideOffsetPct,
-                rgCrv.trim().toIntOrNull() ?: s.revGuideCurvePct)
-            status = "guide lines saved — check the CAM pane with the camera live"
         }
 
         Spacer(Modifier.height(10.dp))
@@ -429,6 +428,38 @@ private fun CompanionSection() {
             Text("CAM  rtsp://${wg ?: "10.255.1.6"}:${com.xterra.helm.system.RtspRelay.PORT}/live",
                 style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
         }
+    }
+}
+
+/**
+ * Labelled integer slider for the guide-line geometry. Applies on every drag
+ * tick via [onChange] (local state + preview follow the thumb) and persists
+ * once on release via [onDone] — no SAVE button, no DataStore write storm.
+ */
+@Composable
+private fun GuideSlider(
+    label: String, value: Int, range: IntRange, unit: String,
+    onChange: (Int) -> Unit, onDone: () -> Unit,
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelSmall,
+                color = HelmColors.TextDim, modifier = Modifier.weight(1f))
+            Text("$value$unit", style = MaterialTheme.typography.bodyMedium,
+                color = HelmColors.Cyan)
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.toInt().coerceIn(range.first, range.last)) },
+            onValueChangeFinished = onDone,
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = HelmColors.Amber,
+                activeTrackColor = HelmColors.Amber,
+                inactiveTrackColor = HelmColors.Panel,
+            ),
+            modifier = Modifier.fillMaxWidth().height(32.dp),
+        )
     }
 }
 

@@ -18,6 +18,7 @@ import com.xterra.helm.cameras.RtspView
 import com.xterra.helm.cameras.ThermalView
 import com.xterra.helm.cameras.ViofoLocator
 import com.xterra.helm.ui.theme.HelmColors
+import kotlinx.coroutines.launch
 
 /**
  * The Viofo pane. One RTSP stream carries whichever channel is selected
@@ -33,6 +34,7 @@ fun CamWidget() {
     val ch by viofo.paneChannel.collectAsState()
     var mirror by remember { mutableStateOf(false) }
     var showClips by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
     var playUrl by remember { mutableStateOf<String?>(null) }
     // Thermal is nested here as just another camera view (its own USB/UVC core),
     // not a Viofo channel — so it's a mode toggle, not a channel switch.
@@ -89,11 +91,174 @@ fun CamWidget() {
                 CamChip("▦ CLIPS", active = false) {
                     showClips = true; HelmApp.instance.clips.refresh()
                 }
+                CamChip("⚙", active = showSettings) { showSettings = true }
+            }
+        }
+        // Storage-health alarm: the camera can sit on the AP looking healthy
+        // while recording NOTHING (dead SSD/SD, found 2026-12-31). Surface it
+        // where the operator is already looking.
+        val health by HelmApp.instance.viofo.health.collectAsState()
+        if (health?.fault == true && playUrl == null && !showClips && !showSettings) {
+            Box(
+                Modifier.align(Alignment.BottomStart).padding(10.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(HelmColors.Panel.copy(alpha = 0.9f))
+                    .clickable { showSettings = true }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    if (health?.storageFault == true)
+                        "⚠ STORAGE FAULT — NOT RECORDING · tap to manage"
+                    else "⚠ NOT RECORDING · tap to manage",
+                    style = MaterialTheme.typography.labelSmall, color = HelmColors.Alert)
             }
         }
         if (showClips) ClipBrowser(
             onPlay = { url -> playUrl = url; showClips = false },
             onDismiss = { showClips = false })
+        if (showSettings) CamSettingsSheet(onDismiss = { showSettings = false })
+    }
+}
+
+/**
+ * Full camera control panel — every safe, settable A329S option over
+ * WIFIAPP (ViofoCatalog), live-valued from a cmd=3014 dump, plus storage
+ * health and in-pane SD/SSD format (two-tap confirm; it ERASES footage).
+ * Values apply instantly on tap; the dump re-reads after every set so the
+ * panel shows what the camera actually accepted, never what we hoped.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun CamSettingsSheet(onDismiss: () -> Unit) {
+    val viofo = HelmApp.instance.viofo
+    val link by viofo.state.collectAsState()
+    val health by viofo.health.collectAsState()
+    var values by remember { mutableStateOf<Map<Int, Int>?>(null) }
+    var expanded by remember { mutableStateOf<Int?>(null) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var confirmFmt by remember { mutableStateOf<String?>(null) }   // "SD" / "SSD"
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun refresh() {
+        val ip = link.ip ?: return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            values = com.xterra.helm.cameras.ViofoApi.dumpSettings(ip)
+        }
+    }
+    LaunchedEffect(link.ip, link.reachable) { refresh() }
+
+    Column(
+        Modifier.fillMaxSize().background(HelmColors.Glass.copy(alpha = 0.97f)).padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("CAMERA SETTINGS", style = MaterialTheme.typography.titleMedium,
+                color = HelmColors.Amber)
+            Spacer(Modifier.weight(1f))
+            CamChip("↻", active = false) { refresh() }
+            CamChip("✕", active = false) { onDismiss() }
+        }
+        // Health strip: the numbers that matter, straight from the camera.
+        val h = health
+        Text(
+            if (h == null) "health: camera offline / not probed yet"
+            else buildString {
+                append("card ").append(when (h.cardStatus) {
+                    1L -> "present"; 0L -> "MISSING"; else -> "?${h.cardStatus}" })
+                append(" · active free ").append(
+                    if ((h.activeFree ?: -1) < 0) "UNREADABLE"
+                    else "%.1f GB".format(h.activeFree!! / 1e9))
+                h.ssdFree?.let { append(" · ssd ").append(
+                    if (it < 0) "UNREADABLE" else "%.1f GB".format(it / 1e9)) }
+                append(" · ").append(if (h.notRecording) "NOT RECORDING" else "recording ${h.recSeconds}s")
+                values?.get(9315)?.let { append(" · writes to ").append(if (it == 1) "SSD" else "SD") }
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = if (h?.fault == true) HelmColors.Alert else HelmColors.TextDim)
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            listOf("SD", "SSD").forEach { t ->
+                CamChip(
+                    if (confirmFmt == t) "ERASE $t — CONFIRM" else "FORMAT $t",
+                    active = confirmFmt == t,
+                ) {
+                    if (busy) return@CamChip
+                    if (confirmFmt != t) { confirmFmt = t; return@CamChip }
+                    confirmFmt = null; busy = true
+                    msg = "formatting $t — takes up to a minute…"
+                    viofo.formatStorage(ssd = t == "SSD") { ok ->
+                        busy = false
+                        msg = if (ok) "$t formatted — recording restarted"
+                              else "$t format FAILED — see log / try in-camera"
+                    }
+                }
+            }
+            if (confirmFmt != null) CamChip("CANCEL", active = false) { confirmFmt = null }
+            msg?.let {
+                Text(it, style = MaterialTheme.typography.labelSmall,
+                    color = if (it.contains("FAILED")) HelmColors.Alert else HelmColors.Cyan)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        when {
+            !link.reachable -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("camera offline", color = HelmColors.TextDim) }
+            values == null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("reading camera settings…", color = HelmColors.TextDim) }
+            else -> LazyColumn(Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                com.xterra.helm.cameras.ViofoCatalog.GROUPS.forEach { group ->
+                    item(key = group) {
+                        Text(group, style = MaterialTheme.typography.labelMedium,
+                            color = HelmColors.Cyan,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp))
+                    }
+                    items(
+                        com.xterra.helm.cameras.ViofoCatalog.SETTINGS.filter { it.group == group },
+                        key = { it.id },
+                    ) { s ->
+                        val cur = values?.get(s.id)
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                .background(HelmColors.Panel.copy(
+                                    alpha = if (expanded == s.id) 0.85f else 0.55f))
+                                .clickable { expanded = if (expanded == s.id) null else s.id }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(s.name, style = MaterialTheme.typography.bodyMedium,
+                                    color = HelmColors.Text, modifier = Modifier.weight(1f))
+                                Text(
+                                    cur?.let { s.options.getOrNull(it) ?: "#$it" } ?: "—",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = HelmColors.Cyan)
+                            }
+                            if (expanded == s.id) {
+                                Spacer(Modifier.height(6.dp))
+                                androidx.compose.foundation.layout.FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    s.options.forEachIndexed { idx, label ->
+                                        CamChip(label, active = idx == cur) {
+                                            val ip = link.ip ?: return@CamChip
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                val ok = com.xterra.helm.cameras.ViofoApi.ok(
+                                                    com.xterra.helm.cameras.ViofoApi.get(ip, s.id, par = idx))
+                                                if (!ok) msg = "${s.name} refused par=$idx"
+                                                values = com.xterra.helm.cameras.ViofoApi.dumpSettings(ip)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

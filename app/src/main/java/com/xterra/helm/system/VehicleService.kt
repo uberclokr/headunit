@@ -170,9 +170,30 @@ class VehicleService : LifecycleService() {
         }
     }
 
+    // Remote camera ops over adb, so a dead card can be fixed without the
+    // phone app or touching the screen:
+    //   adb shell am broadcast -a com.xterra.helm.CAM_FORMAT --es target ssd   (or sd)
+    //   adb shell am broadcast -a com.xterra.helm.CAM_HEALTH
+    private val camOps = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            when (i?.action) {
+                "com.xterra.helm.CAM_FORMAT" -> {
+                    val ssd = i.getStringExtra("target")?.lowercase() == "ssd"
+                    HelmApp.instance.viofo.formatStorage(ssd) { ok ->
+                        android.util.Log.i("Helm", "CAM_FORMAT ${if (ssd) "ssd" else "sd"} -> $ok")
+                    }
+                }
+                "com.xterra.helm.CAM_HEALTH" ->
+                    android.util.Log.i("Helm", "CAM_HEALTH -> ${HelmApp.instance.viofo.health.value}")
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIF_ID, notification())
+        registerReceiver(camOps, IntentFilter("com.xterra.helm.CAM_FORMAT"), RECEIVER_EXPORTED)
+        registerReceiver(camOps, IntentFilter("com.xterra.helm.CAM_HEALTH"), RECEIVER_EXPORTED)
         registerReceiver(elmCmd, IntentFilter("com.xterra.helm.ELM_CMD"), RECEIVER_EXPORTED)
         registerReceiver(placesIngest, IntentFilter("com.xterra.helm.PLACES_INGEST"), RECEIVER_EXPORTED)
         registerReceiver(bleScan, IntentFilter("com.xterra.helm.BLE_SCAN"), RECEIVER_EXPORTED)

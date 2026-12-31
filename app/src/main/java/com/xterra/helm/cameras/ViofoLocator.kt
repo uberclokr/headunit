@@ -23,6 +23,25 @@ data class ViofoLink(
 )
 
 /**
+ * Camera storage/recording health, polled over WIFIAPP (~60 s). Diagnosed
+ * live 2026-12-31: free space −1 with a card "inserted" and rec time 0 =
+ * failed/corrupted active storage, camera silently NOT recording — exactly
+ * the state this is built to surface on the dash.
+ */
+data class CamHealth(
+    val cardStatus: Long?,    // 3024: 1 = present
+    val activeFree: Long?,    // 3017: free on active storage, −1 = unreadable
+    val ssdFree: Long?,       // 9326: SSD free (A329S records to SSD here)
+    val recSeconds: Long?,    // 2016: current clip elapsed; 0 = not recording
+    val atMs: Long = System.currentTimeMillis(),
+) {
+    val storageFault: Boolean get() =
+        (activeFree != null && activeFree < 0) || cardStatus == 0L
+    val notRecording: Boolean get() = recSeconds == 0L
+    val fault: Boolean get() = storageFault || notRecording
+}
+
+/**
  * Finds the Viofo on the truck LAN by MAC, keeps a TCP heartbeat on its RTSP
  * port, and — because the WG VPN owns all app traffic (ip rule 13000 sends
  * uid 0-99999 to tun0) — pins a per-camera bypass so RTSP flows out [iface]:
@@ -41,6 +60,9 @@ class ViofoLocator(private val registry: CameraRegistry) {
 
     private val _state = MutableStateFlow(ViofoLink())
     val state: StateFlow<ViofoLink> = _state
+
+    /** null = camera offline / not yet probed. */
+    val health = MutableStateFlow<CamHealth?>(null)
 
     // ── configure for your hardware ─────────────────────────────
     // Interfaces to search, in order. wlan1 = the head unit's own SoftAP
@@ -82,6 +104,16 @@ class ViofoLocator(private val registry: CameraRegistry) {
                 setLiveSource(foundIp, CH_REAR)
                 _state.value = ViofoLink(foundIp, foundMac, true, System.currentTimeMillis())
                 Log.i(TAG, "Viofo at $foundIp ($foundMac), pinned off-VPN via $foundIface")
+            }
+        }
+        // Storage-health poll: a dashcam that quietly stops recording (dead
+        // SD/SSD) is a coverage hole nobody notices until footage is needed.
+        scope.launch {
+            delay(15_000)
+            while (isActive) {
+                val st = _state.value
+                health.value = if (st.reachable && st.ip != null) probeHealth(st.ip) else null
+                delay(60_000)
             }
         }
         // Companion lease watchdog: when the phone stops refreshing its
@@ -145,6 +177,39 @@ class ViofoLocator(private val registry: CameraRegistry) {
         companionLeaseCh = ch
         companionLeaseUntil = System.currentTimeMillis() + COMPANION_LEASE_MS
         if (changed) selectChannel(ch)
+    }
+
+    // 9315 (save location) refuses a bare query (Status -21) — it reads only
+    // through the 3014 settings dump, so health sticks to the four pollables.
+    private fun probeHealth(ip: String): CamHealth = CamHealth(
+        cardStatus = ViofoApi.value(ViofoApi.get(ip, 3024)),
+        activeFree = ViofoApi.value(ViofoApi.get(ip, 3017)),
+        ssdFree = ViofoApi.value(ViofoApi.get(ip, 9326)),
+        recSeconds = ViofoApi.value(ViofoApi.get(ip, 2016)),
+    )
+
+    /**
+     * Format the SD (cmd 3010) or SSD (cmd 9317) from the head unit — no
+     * phone app needed. ERASES that storage. Stops recording first, formats
+     * (long timeout; a 1 TB SSD takes a while), restarts recording if the
+     * camera didn't resume on its own, then re-probes health so the dash
+     * reflects the outcome immediately.
+     */
+    fun formatStorage(ssd: Boolean, onDone: (Boolean) -> Unit = {}) {
+        val ip = _state.value.ip ?: return onDone(false)
+        scope.launch {
+            Log.i(TAG, "formatting ${if (ssd) "SSD" else "SD"}…")
+            ViofoApi.get(ip, 2001, par = 0)                       // stop recording
+            val r = ViofoApi.get(ip, if (ssd) 9317 else 3010, par = 1, timeoutMs = 120_000)
+            val ok = ViofoApi.ok(r)
+            delay(4_000)
+            if (ViofoApi.value(ViofoApi.get(ip, 2016)) == 0L)
+                ViofoApi.get(ip, 2001, par = 1)                   // restart recording
+            delay(2_000)
+            health.value = probeHealth(ip)
+            Log.i(TAG, "format ${if (ssd) "SSD" else "SD"} -> ${if (ok) "OK" else "FAILED"} · ${health.value}")
+            onDone(ok)
+        }
     }
 
     private fun setLiveSource(ip: String, ch: Int): Boolean = runCatching {

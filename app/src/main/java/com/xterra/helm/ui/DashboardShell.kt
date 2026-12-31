@@ -199,7 +199,10 @@ private fun StatusStrip() {
         StatusDot("CAN", can.connected)
         StatusDot("PWR", batt.connected)
         StatusDot("HOME", home.reachable)
-        StatusDot("CAM", cam.reachable)
+        // Amber = camera is on the network but its storage is faulted or it
+        // isn't recording (ViofoLocator.health) — reachable yet useless.
+        val camHealth by com.xterra.helm.HelmApp.instance.viofo.health.collectAsState()
+        StatusDot("CAM", cam.reachable, warn = cam.reachable && camHealth?.fault == true)
         StatusDot("GPS", gps.hasFix)
         if (gps.hasFix) StatTiny(
             if (gps.fixDim == 3) "3D" else if (gps.fixDim == 2) "2D" else "FIX",
@@ -285,17 +288,25 @@ private fun BatteryIcon(level: Float, charging: Boolean, connected: Boolean) {
 }
 
 @Composable
-fun StatusDot(label: String, ok: Boolean) {
+fun StatusDot(label: String, ok: Boolean, warn: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Online = filled green; offline = hollow red ring. Distinguished by
-        // both fill and hue so it's readable at a glance / in daylight.
+        // Online = filled green; offline = hollow red ring; online-but-
+        // degraded (e.g. camera up, storage dead) = filled amber.
+        // Distinguished by both fill and hue so it reads at a glance.
         val dot = Modifier.size(9.dp).clip(RoundedCornerShape(50))
         Box(
-            if (ok) dot.background(HelmColors.Ok)
-            else dot.border(1.5.dp, HelmColors.Alert, RoundedCornerShape(50))
+            when {
+                ok && warn -> dot.background(HelmColors.Amber)
+                ok -> dot.background(HelmColors.Ok)
+                else -> dot.border(1.5.dp, HelmColors.Alert, RoundedCornerShape(50))
+            }
         )
         Text(label, style = MaterialTheme.typography.labelSmall,
-            color = if (ok) HelmColors.TextDim else HelmColors.Alert)
+            color = when {
+                ok && warn -> HelmColors.Amber
+                ok -> HelmColors.TextDim
+                else -> HelmColors.Alert
+            })
     }
 }
 

@@ -27,6 +27,8 @@ class HelmApp : Application() {
         private set
     lateinit var viofo: com.xterra.helm.cameras.ViofoLocator
         private set
+    lateinit var caster: com.xterra.helm.cameras.StreamCaster
+        private set
     lateinit var clips: com.xterra.helm.cameras.ViofoClips
         private set
     lateinit var gps: com.xterra.helm.nav.GpsRepository
@@ -73,6 +75,7 @@ class HelmApp : Application() {
         nav = com.xterra.helm.nav.route.NavRepository(this)
         places = com.xterra.helm.nav.route.PlacesStore(this).also { it.start() }
         vnc = com.xterra.helm.system.VncManager()
+        caster = com.xterra.helm.cameras.StreamCaster(settings, viofo).also { it.start() }
         rpmVol = com.xterra.helm.media.RpmVolume(this).also { it.start() }
         // Kick the always-on vehicle service (CAN poll + reverse watch).
         startForegroundService(Intent(this, VehicleService::class.java))

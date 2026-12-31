@@ -189,9 +189,38 @@ class VehicleService : LifecycleService() {
         }
     }
 
+    // Broadcast control (remote ops / testing without the touchscreen):
+    //   adb shell am broadcast -a com.xterra.helm.CAST --es op start|stop|stat
+    //     [--es url rtmp://…] [--es main FRONT] [--es pip THERMAL]
+    //     [--es pipon 1|0] [--ei res 720]
+    // Omitted extras keep their stored settings. The url extra may carry a
+    // stream key — it is stored, never logged.
+    private val castOps = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            val st = HelmApp.instance.settings
+            val s = st.state.value
+            if (i?.hasExtra("url") == true || i?.hasExtra("main") == true ||
+                i?.hasExtra("pip") == true || i?.hasExtra("pipon") == true ||
+                i?.hasExtra("res") == true
+            ) st.setCastConfig(
+                url = i.getStringExtra("url") ?: s.castUrl,
+                main = i.getStringExtra("main") ?: s.castMain,
+                pip = i.getStringExtra("pip") ?: s.castPip,
+                pipOn = i.getStringExtra("pipon")?.let { it == "1" } ?: s.castPipOn,
+                res = i.getIntExtra("res", s.castRes),
+            )
+            when (i?.getStringExtra("op")) {
+                "start" -> st.setCastOn(true)
+                "stop" -> st.setCastOn(false)
+            }
+            android.util.Log.i("Helm", "CAST -> ${HelmApp.instance.caster.status.value}")
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIF_ID, notification())
+        registerReceiver(castOps, IntentFilter("com.xterra.helm.CAST"), RECEIVER_EXPORTED)
         registerReceiver(camOps, IntentFilter("com.xterra.helm.CAM_FORMAT"), RECEIVER_EXPORTED)
         registerReceiver(camOps, IntentFilter("com.xterra.helm.CAM_HEALTH"), RECEIVER_EXPORTED)
         registerReceiver(elmCmd, IntentFilter("com.xterra.helm.ELM_CMD"), RECEIVER_EXPORTED)

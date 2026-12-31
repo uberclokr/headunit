@@ -254,6 +254,9 @@ fun SettingsWidget() {
         OfflineCacheSection()
 
         Spacer(Modifier.height(10.dp))
+        BroadcastSection()
+
+        Spacer(Modifier.height(10.dp))
         VncSection()
 
         Spacer(Modifier.height(10.dp))
@@ -292,6 +295,77 @@ private fun PlacesSection() {
         "~1.9 GB US+Canada). Build + push from the workstation: " +
         "tools/places/helm-places-sync.sh",
         style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+}
+
+/**
+ * Live broadcast to an external RTMP/RTSP ingest (YouTube being the main
+ * case). Main + optional PiP source; the dashcam serves one live stream
+ * (channel-switched), so two dashcam views means COMPOSITE as main — the
+ * expected pairing is dashcam main + THERMAL inset. COPY pushes the
+ * camera's H.264 untouched (no CPU cost, no PiP); the resolutions
+ * re-encode on-device. Streaming is real Starlink upload (~0.7–2 GB/h by
+ * quality) — the status line keeps a running MB total for that reason.
+ */
+@Composable
+private fun BroadcastSection() {
+    val repo = HelmApp.instance.settings
+    val s by repo.state.collectAsState()
+    val cast by HelmApp.instance.caster.status.collectAsState()
+    var url by remember(s.castUrl) { mutableStateOf(s.castUrl) }
+
+    fun save(main: String = s.castMain, pip: String = s.castPip,
+             pipOn: Boolean = s.castPipOn, res: Int = s.castRes) =
+        repo.setCastConfig(url, main, pip, pipOn, res)
+
+    Text("LIVE BROADCAST", style = MaterialTheme.typography.titleMedium,
+        color = HelmColors.Amber)
+    Text(
+        when {
+            cast.running -> "LIVE · %d min · %.0f MB sent · %d kbps".format(
+                (System.currentTimeMillis() - cast.sinceMs) / 60_000,
+                cast.sentMB, cast.kbps)
+            cast.lastError != null -> "stopped: ${cast.lastError}"
+            else -> "idle"
+        },
+        style = MaterialTheme.typography.bodyMedium,
+        color = when {
+            cast.running -> HelmColors.Ok
+            cast.lastError != null -> HelmColors.Alert
+            else -> HelmColors.TextDim
+        })
+    Field("Ingest URL (rtmp://a.rtmp.youtube.com/live2/KEY or rtsp://…)",
+        url, KeyboardType.Uri) { url = it }
+
+    Text("MAIN", style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.xterra.helm.cameras.StreamCaster.SOURCES.forEach { src ->
+            Btn(src, primary = s.castMain == src) { save(main = src) }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("PIP", style = MaterialTheme.typography.labelSmall,
+            color = HelmColors.TextDim)
+        Btn(if (s.castPipOn) "ON" else "OFF", primary = s.castPipOn) {
+            save(pipOn = !s.castPipOn)
+        }
+        com.xterra.helm.cameras.StreamCaster.SOURCES.forEach { src ->
+            Btn(src, primary = s.castPip == src) { save(pip = src) }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("QUALITY", style = MaterialTheme.typography.labelSmall,
+            color = HelmColors.TextDim)
+        listOf(0 to "COPY", 480 to "480p", 720 to "720p", 1080 to "1080p")
+            .forEach { (res, label) ->
+                Btn(label, primary = s.castRes == res) { save(res = res) }
+            }
+        Spacer(Modifier.weight(1f))
+        Btn(if (s.castOn) "■ STOP BROADCAST" else "▶ GO LIVE", primary = s.castOn) {
+            save(); repo.setCastOn(!s.castOn)
+        }
+    }
 }
 
 /**

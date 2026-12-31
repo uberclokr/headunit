@@ -93,6 +93,24 @@ data class HelmSettings(
     // sync script should extract and push. Values match tools/places/
     // build_places_db.py regions: OREGON | OR_WA_ID | US_CA.
     val placesRegion: String = "US_CA",
+    // Live broadcast (cameras/StreamCaster.kt): push a camera feed to an
+    // external RTMP (YouTube) or RTSP ingest over Starlink. castUrl carries
+    // the stream key — treat like a password, never log it. Sources:
+    // FRONT|INTERIOR|REAR|COMPOSITE (dashcam; COMPOSITE is the camera's own
+    // 3-view layout) or THERMAL (USB UVC). The dashcam serves ONE live RTSP
+    // stream (channel picked by cmd 3028), so main+pip can't both be dashcam
+    // channels — that's what COMPOSITE is for. castRes = output height
+    // (480/720/1080); 0 = passthrough copy (H.264 remux, no CPU encode —
+    // only valid without PiP). COPY is the default because the dashcam's
+    // live feed is 640×360 in stock firmware, full stop — transcoding it
+    // up buys nothing. The camera also serves exactly ONE RTSP client, so
+    // broadcasting and the in-dash live view are mutually exclusive.
+    val castOn: Boolean = false,
+    val castUrl: String = "",
+    val castMain: String = "FRONT",
+    val castPip: String = "THERMAL",
+    val castPipOn: Boolean = false,
+    val castRes: Int = 0,
     // Last GPS fix ("lat,lon"), written by GpsRepository after real movement.
     // The map opens its camera here on cold start, so it renders tiles for
     // where the truck actually is (ambient-cached) instead of streaming a
@@ -173,6 +191,12 @@ class SettingsRepository(context: Context) {
             rpmVolHighRpm = p[RV_HIGH_RPM] ?: HelmSettings().rpmVolHighRpm,
             rpmVolBoostPct = p[RV_BOOST] ?: HelmSettings().rpmVolBoostPct,
             placesRegion = p[PLACES_REGION] ?: HelmSettings().placesRegion,
+            castOn = p[CAST_ON] ?: HelmSettings().castOn,
+            castUrl = p[CAST_URL] ?: "",
+            castMain = p[CAST_MAIN] ?: HelmSettings().castMain,
+            castPip = p[CAST_PIP] ?: HelmSettings().castPip,
+            castPipOn = p[CAST_PIP_ON] ?: HelmSettings().castPipOn,
+            castRes = p[CAST_RES] ?: HelmSettings().castRes,
             lastFix = p[LAST_FIX] ?: "",
         )
     }
@@ -274,6 +298,21 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    fun setCastConfig(url: String, main: String, pip: String, pipOn: Boolean, res: Int) {
+        scope.launch {
+            ds.edit {
+                it[CAST_URL] = url.trim()
+                it[CAST_MAIN] = main; it[CAST_PIP] = pip
+                it[CAST_PIP_ON] = pipOn
+                it[CAST_RES] = res.coerceIn(0, 1080)
+            }
+        }
+    }
+
+    fun setCastOn(on: Boolean) {
+        scope.launch { ds.edit { it[CAST_ON] = on } }
+    }
+
     fun setPlacesRegion(region: String) {
         scope.launch { ds.edit { it[PLACES_REGION] = region } }
     }
@@ -330,6 +369,12 @@ class SettingsRepository(context: Context) {
         private val RV_HIGH_RPM = intPreferencesKey("rpm_vol_high_rpm")
         private val RV_BOOST = intPreferencesKey("rpm_vol_boost_pct")
         private val PLACES_REGION = stringPreferencesKey("places_region")
+        private val CAST_ON = booleanPreferencesKey("cast_on")
+        private val CAST_URL = stringPreferencesKey("cast_url")
+        private val CAST_MAIN = stringPreferencesKey("cast_main")
+        private val CAST_PIP = stringPreferencesKey("cast_pip")
+        private val CAST_PIP_ON = booleanPreferencesKey("cast_pip_on")
+        private val CAST_RES = intPreferencesKey("cast_res")
         private val LAST_FIX = stringPreferencesKey("last_fix")
         private val ZOOMS = listOf(
             doublePreferencesKey("nav_zoom_1"),

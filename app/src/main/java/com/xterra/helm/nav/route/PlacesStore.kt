@@ -73,6 +73,9 @@ class PlacesStore(context: Context) {
         db?.close(); db = null
         if (!tmp.renameTo(dbFile)) { Log.w(TAG, "places: rename failed"); return false }
         stampFile.writeText(stat)
+        // Reclaim the staged copy — at US+CA size (~2 GB) leaving it would
+        // pin /data near full. The stamp already prevents re-ingest.
+        RootShell.run("rm -f $STAGED")
         open()
         Log.i(TAG, "places: index live — ${m.region} ${m.places} places (${m.sizeMb} MB, ${m.release})")
         return true

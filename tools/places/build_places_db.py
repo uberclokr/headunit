@@ -37,13 +37,20 @@ print(f"building {REGION} from Overture {RELEASE}", flush=True)
 if os.path.exists(OUT):
     os.remove(OUT)
 t0 = time.time()
+# Create the schema with sqlite3, NOT through DuckDB's sqlite extension:
+# DuckDB maps INTEGER -> BIGINT, and "BIGINT PRIMARY KEY" is not a rowid
+# alias in SQLite — ids stay NULL and the external-content FTS indexes
+# nothing. Only the literal spelling "INTEGER PRIMARY KEY" aliases rowid.
+pre = sqlite3.connect(OUT)
+pre.execute("""CREATE TABLE place(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, cat TEXT,
+  lat INTEGER, lon INTEGER, city TEXT, region TEXT, conf INTEGER)""")
+pre.commit(); pre.close()
+
 con = duckdb.connect()
 con.execute("INSTALL httpfs; LOAD httpfs; INSTALL sqlite; LOAD sqlite; "
             "SET s3_region='us-west-2';")
 con.execute(f"ATTACH '{OUT}' AS s (TYPE sqlite)")
-con.execute("""CREATE TABLE s.place(
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, cat TEXT,
-  lat INTEGER, lon INTEGER, city TEXT, region TEXT, conf INTEGER)""")
 con.execute(f"""
 INSERT INTO s.place(name,cat,lat,lon,city,region,conf)
 SELECT names.primary, taxonomy.primary,
@@ -72,6 +79,14 @@ s.execute("INSERT INTO meta VALUES('region',?),('release',?),('places',?),"
 s.commit()
 s.execute("VACUUM")
 s.commit()
+
+# Self-check: ids must be real (rowid-aliased) and the FTS must actually
+# match — guards both the DuckDB DDL trap above and future schema drift.
+ids = s.execute("SELECT min(id), max(id) FROM place").fetchone()
+fts = s.execute("SELECT count(*) FROM place_fts JOIN place p ON p.id = place_fts.rowid "
+                "WHERE place_fts MATCH '\"main\"*' LIMIT 1").fetchone()[0]
 s.close()
+if ids[0] is None or fts == 0:
+    sys.exit(f"SELF-CHECK FAILED (ids={ids}, fts_main={fts}) — index is broken, not shipping")
 print(f"{REGION}: {n:,} places, {os.path.getsize(OUT)/1e9:.2f} GB, "
-      f"total {time.time()-t0:.0f}s")
+      f"total {time.time()-t0:.0f}s — self-check OK")

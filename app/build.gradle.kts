@@ -75,6 +75,9 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.2")
     implementation("androidx.lifecycle:lifecycle-service:2.8.2")
+    // Bundled SQLite with FTS5 — the RK3588 vendor framework SQLite lacks
+    // the fts5 module, which the offline places index (PlacesStore) needs.
+    implementation("androidx.sqlite:sqlite-bundled:2.7.1")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

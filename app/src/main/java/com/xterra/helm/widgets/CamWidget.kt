@@ -166,9 +166,9 @@ private fun CamSettingsSheet(onDismiss: () -> Unit) {
             else buildString {
                 append("card ").append(when (h.cardStatus) {
                     1L -> "present"; 0L -> "MISSING"; else -> "?${h.cardStatus}" })
-                append(" · active free ").append(
-                    if ((h.activeFree ?: -1) < 0) "UNREADABLE"
-                    else "%.1f GB".format(h.activeFree!! / 1e9))
+                append(" · sd ").append(
+                    if ((h.sdFree ?: -1) < 0) "UNREADABLE"
+                    else "%.1f GB".format(h.sdFree!! / 1e9))
                 h.ssdFree?.let { append(" · ssd ").append(
                     if (it < 0) "UNREADABLE" else "%.1f GB".format(it / 1e9)) }
                 append(" · ").append(if (h.notRecording) "NOT RECORDING" else "recording ${h.recSeconds}s")

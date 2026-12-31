@@ -30,13 +30,17 @@ data class ViofoLink(
  */
 data class CamHealth(
     val cardStatus: Long?,    // 3024: 1 = present
-    val activeFree: Long?,    // 3017: free on active storage, −1 = unreadable
-    val ssdFree: Long?,       // 9326: SSD free (A329S records to SSD here)
+    val sdFree: Long?,        // 3017: SD free — reads −1 here even while the
+                              // SSD records fine, so it's SD-specific, NOT
+                              // "active storage" (verified post-format)
+    val ssdFree: Long?,       // 9326: SSD free; negative = fault code
     val recSeconds: Long?,    // 2016: current clip elapsed; 0 = not recording
     val atMs: Long = System.currentTimeMillis(),
 ) {
+    // Fault only when no storage is readable — one dead slot while the other
+    // carries recording (SSD here) is not a coverage hole.
     val storageFault: Boolean get() =
-        (activeFree != null && activeFree < 0) || cardStatus == 0L
+        cardStatus == 0L || ((sdFree ?: -1) < 0 && (ssdFree ?: -1) < 0)
     val notRecording: Boolean get() = recSeconds == 0L
     val fault: Boolean get() = storageFault || notRecording
 }
@@ -183,7 +187,7 @@ class ViofoLocator(private val registry: CameraRegistry) {
     // through the 3014 settings dump, so health sticks to the four pollables.
     private fun probeHealth(ip: String): CamHealth = CamHealth(
         cardStatus = ViofoApi.value(ViofoApi.get(ip, 3024)),
-        activeFree = ViofoApi.value(ViofoApi.get(ip, 3017)),
+        sdFree = ViofoApi.value(ViofoApi.get(ip, 3017)),
         ssdFree = ViofoApi.value(ViofoApi.get(ip, 9326)),
         recSeconds = ViofoApi.value(ViofoApi.get(ip, 2016)),
     )

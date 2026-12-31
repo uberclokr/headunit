@@ -43,10 +43,8 @@ object Geocoder {
      *
      * Photon's own proximity weighting is too soft on the public instance —
      * it ranks global name-matches ("Starbucks" in Colorado) over the nearby
-     * one. So when we have a fix we over-fetch with the location bias and then
-     * re-rank client-side by true distance, which is what a driver wants: the
-     * nearest matching place first. A distant named destination still resolves
-     * (it's simply the nearest — usually only — match for that name).
+     * one. So when we have a fix we over-fetch with the location bias and
+     * re-rank client-side — see [rerank] for the rules.
      */
     fun search(query: String, biasLat: Double?, biasLon: Double?, limit: Int = 8): List<Place> {
         val q = query.trim()
@@ -63,13 +61,41 @@ object Geocoder {
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) { Log.w(TAG, "geocode HTTP ${resp.code}"); return emptyList() }
                 val hits = parse(resp.body?.string().orEmpty())
-                if (biased) hits
-                    .map { it.copy(distanceM = Navigator.haversine(biasLat!!, biasLon!!, it.lat, it.lon)) }
-                    .sortedBy { it.distanceM!! }
-                    .take(limit)
+                if (biased) rerank(
+                    hits.map { it.copy(distanceM = Navigator.haversine(biasLat!!, biasLon!!, it.lat, it.lon)) },
+                    q, limit)
                 else hits.take(limit)
             }
         }.getOrElse { Log.w(TAG, "geocode failed: ${it.message}"); emptyList() }
+    }
+
+    // Filler words that carry no match signal ("reynolds dog resort IN
+    // mcminnville") — dropped before token matching, never sent as a filter.
+    private val STOPWORDS = setOf("in", "at", "near", "the", "of", "a", "an")
+
+    /**
+     * Rank [hits] (distance already filled) for the driver:
+     *
+     *  - Single-token queries are category searches ("fuel", "coffee") —
+     *    pure nearest-first, the original behavior.
+     *  - Multi-word queries are name-shaped ("Reynolds Dog Resort"). Pure
+     *    distance ranking buried the intended place under closer fuzzy noise
+     *    ("Reynold's Resort Road" two counties over), and with the take(limit)
+     *    cut could drop it entirely. So hits where EVERY query token
+     *    prefix-matches a word of the name or label (label carries
+     *    city/state, so "... mcminnville" works) rank first — by distance
+     *    among themselves — and the fuzzy remainder follows, by distance.
+     */
+    internal fun rerank(hits: List<Place>, query: String, limit: Int): List<Place> {
+        val tokens = query.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.length >= 2 && it !in STOPWORDS }
+        val byDist = hits.sortedBy { it.distanceM ?: Double.MAX_VALUE }
+        if (tokens.size < 2) return byDist.take(limit)
+        val (strong, fuzzy) = byDist.partition { p ->
+            val words = "${p.name} ${p.label}".lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+            tokens.all { t -> words.any { w -> w.startsWith(t) } }
+        }
+        return (strong + fuzzy).take(limit)
     }
 
     /** Photon returns a GeoJSON FeatureCollection ([lon,lat] geometry). */

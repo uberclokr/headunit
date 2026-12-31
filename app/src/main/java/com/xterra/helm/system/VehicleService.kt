@@ -148,7 +148,7 @@ class VehicleService : LifecycleService() {
             val q = i?.getStringExtra("q") ?: "coffee"
             kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                 val gps = HelmApp.instance.gps.state.value
-                val hits = com.xterra.helm.nav.route.Geocoder.search(
+                val hits = com.xterra.helm.nav.route.PlaceSearch.search(
                     q, gps.lat.takeIf { gps.hasFix }, gps.lon.takeIf { gps.hasFix })
                 android.util.Log.i("Helm", "NAV_SEARCH \"$q\": ${hits.size} hits")
                 hits.take(6).forEach {
@@ -158,10 +158,23 @@ class VehicleService : LifecycleService() {
         }
     }
 
+    // Offline-places index swap: the workstation sync script stages the new
+    // DB at PlacesStore.STAGED then fires this to make it live:
+    //   adb shell am broadcast -a com.xterra.helm.PLACES_INGEST
+    private val placesIngest = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                val ok = HelmApp.instance.places.ingestIfStaged()
+                android.util.Log.i("Helm", "PLACES_INGEST -> ${if (ok) "swapped" else "no new index"}")
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         startForeground(NOTIF_ID, notification())
         registerReceiver(elmCmd, IntentFilter("com.xterra.helm.ELM_CMD"), RECEIVER_EXPORTED)
+        registerReceiver(placesIngest, IntentFilter("com.xterra.helm.PLACES_INGEST"), RECEIVER_EXPORTED)
         registerReceiver(bleScan, IntentFilter("com.xterra.helm.BLE_SCAN"), RECEIVER_EXPORTED)
         registerReceiver(renProbe, IntentFilter("com.xterra.helm.REN_DUMP"), RECEIVER_EXPORTED)
         registerReceiver(renProbe, IntentFilter("com.xterra.helm.REN_REG"), RECEIVER_EXPORTED)

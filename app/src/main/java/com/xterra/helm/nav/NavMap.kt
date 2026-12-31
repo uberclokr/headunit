@@ -144,7 +144,7 @@ fun NavMap() {
         kotlinx.coroutines.delay(350)
         searchBusy = true
         results = withContext(Dispatchers.IO) {
-            com.xterra.helm.nav.route.Geocoder.search(
+            com.xterra.helm.nav.route.PlaceSearch.search(
                 query, gps.lat.takeIf { gps.hasFix }, gps.lon.takeIf { gps.hasFix })
         }
         searchBusy = false

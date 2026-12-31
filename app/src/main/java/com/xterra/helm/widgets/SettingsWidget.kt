@@ -248,6 +248,9 @@ fun SettingsWidget() {
         }
 
         Spacer(Modifier.height(10.dp))
+        PlacesSection()
+
+        Spacer(Modifier.height(10.dp))
         OfflineCacheSection()
 
         Spacer(Modifier.height(10.dp))
@@ -256,6 +259,39 @@ fun SettingsWidget() {
         Spacer(Modifier.height(10.dp))
         CompanionSection()
     }
+}
+
+/**
+ * Offline business search (Overture places index). The region chip sets what
+ * coverage the workstation sync script should build; the index itself is
+ * built off-vehicle and pushed over the VPN (tools/places/helm-places-sync.sh)
+ * because the extract needs DuckDB + the Overture S3 bucket. Status shows
+ * what's actually installed — region, place count, dataset release.
+ */
+@Composable
+private fun PlacesSection() {
+    val s by HelmApp.instance.settings.state.collectAsState()
+    val meta by HelmApp.instance.places.meta.collectAsState()
+
+    Text("OFFLINE PLACES  (business search)",
+        style = MaterialTheme.typography.titleMedium, color = HelmColors.Amber)
+    Text(
+        meta?.let { "index: ${it.region} · %,d places · ${it.sizeMb} MB · Overture ${it.release}".format(it.places) }
+            ?: "no index installed — search is online-only (Photon/OSM)",
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (meta != null) HelmColors.Ok else HelmColors.TextDim)
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        listOf("OREGON" to "OREGON", "OR_WA_ID" to "OR+WA+ID", "US_CA" to "US+CANADA")
+            .forEach { (value, label) ->
+                Btn(label, primary = s.placesRegion == value) {
+                    HelmApp.instance.settings.setPlacesRegion(value)
+                }
+            }
+    }
+    Text("Region sets the coverage the next sync builds (~29 MB Oregon, " +
+        "~1.9 GB US+Canada). Build + push from the workstation: " +
+        "tools/places/helm-places-sync.sh",
+        style = MaterialTheme.typography.labelSmall, color = HelmColors.TextDim)
 }
 
 /**

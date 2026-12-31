@@ -73,6 +73,11 @@ object Geocoder {
     // mcminnville") — dropped before token matching, never sent as a filter.
     private val STOPWORDS = setOf("in", "at", "near", "the", "of", "a", "an")
 
+    /** Query → match tokens. Shared with the offline index (PlacesStore). */
+    internal fun tokens(query: String): List<String> =
+        query.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.length >= 2 && it !in STOPWORDS }
+
     /**
      * Rank [hits] (distance already filled) for the driver:
      *
@@ -87,8 +92,7 @@ object Geocoder {
      *    among themselves — and the fuzzy remainder follows, by distance.
      */
     internal fun rerank(hits: List<Place>, query: String, limit: Int): List<Place> {
-        val tokens = query.lowercase().split(Regex("[^\\p{L}\\p{N}]+"))
-            .filter { it.length >= 2 && it !in STOPWORDS }
+        val tokens = tokens(query)
         val byDist = hits.sortedBy { it.distanceM ?: Double.MAX_VALUE }
         if (tokens.size < 2) return byDist.take(limit)
         val (strong, fuzzy) = byDist.partition { p ->

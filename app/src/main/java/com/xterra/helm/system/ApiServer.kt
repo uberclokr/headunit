@@ -89,6 +89,22 @@ object ApiServer {
             }
             path.startsWith("/api/ptt") -> handlePtt(sock, ins, out)
 
+            // Offline-places pipeline handshake: the workstation sync script
+            // reads the configured region here, builds that extract, pushes
+            // it, then fires PLACES_INGEST. "installed" reports what's live.
+            path.startsWith("/api/places") -> {
+                val s = HelmApp.instance.settings.state.value
+                val m = HelmApp.instance.places.meta.value
+                val body = gson.toJson(mapOf(
+                    "region" to s.placesRegion,
+                    "installed" to (m?.let { mapOf(
+                        "region" to it.region, "places" to it.places,
+                        "release" to it.release, "built" to it.built,
+                        "size_mb" to it.sizeMb) }),
+                )).toByteArray()
+                out.write(head(200, "application/json", body.size)); out.write(body)
+            }
+
             path.startsWith("/api/cam/channel") -> {
                 val ch = Regex("""ch=(\d)""").find(path)?.groupValues?.get(1)?.toIntOrNull()
                 if (ch in 0..2) {

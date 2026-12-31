@@ -89,6 +89,10 @@ data class HelmSettings(
     val rpmVolLowRpm: Int = 700,
     val rpmVolHighRpm: Int = 2000,
     val rpmVolBoostPct: Int = 20,
+    // Offline places index (Overture) — the coverage area the workstation
+    // sync script should extract and push. Values match tools/places/
+    // build_places_db.py regions: OREGON | OR_WA_ID | US_CA.
+    val placesRegion: String = "US_CA",
     // Last GPS fix ("lat,lon"), written by GpsRepository after real movement.
     // The map opens its camera here on cold start, so it renders tiles for
     // where the truck actually is (ambient-cached) instead of streaming a
@@ -168,6 +172,7 @@ class SettingsRepository(context: Context) {
             rpmVolLowRpm = p[RV_LOW_RPM] ?: HelmSettings().rpmVolLowRpm,
             rpmVolHighRpm = p[RV_HIGH_RPM] ?: HelmSettings().rpmVolHighRpm,
             rpmVolBoostPct = p[RV_BOOST] ?: HelmSettings().rpmVolBoostPct,
+            placesRegion = p[PLACES_REGION] ?: HelmSettings().placesRegion,
             lastFix = p[LAST_FIX] ?: "",
         )
     }
@@ -269,6 +274,10 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    fun setPlacesRegion(region: String) {
+        scope.launch { ds.edit { it[PLACES_REGION] = region } }
+    }
+
     fun setLastFix(lat: Double, lon: Double) {
         // Locale.US: a comma decimal separator would corrupt the "lat,lon" split.
         scope.launch {
@@ -320,6 +329,7 @@ class SettingsRepository(context: Context) {
         private val RV_LOW_RPM = intPreferencesKey("rpm_vol_low_rpm")
         private val RV_HIGH_RPM = intPreferencesKey("rpm_vol_high_rpm")
         private val RV_BOOST = intPreferencesKey("rpm_vol_boost_pct")
+        private val PLACES_REGION = stringPreferencesKey("places_region")
         private val LAST_FIX = stringPreferencesKey("last_fix")
         private val ZOOMS = listOf(
             doublePreferencesKey("nav_zoom_1"),

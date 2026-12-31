@@ -42,6 +42,7 @@ class HelmApp : Application() {
     lateinit var lora: com.xterra.helm.lora.LoraRepository
         private set
     lateinit var nav: com.xterra.helm.nav.route.NavRepository
+    lateinit var places: com.xterra.helm.nav.route.PlacesStore
     lateinit var vnc: com.xterra.helm.system.VncManager
         private set
     lateinit var rpmVol: com.xterra.helm.media.RpmVolume
@@ -70,6 +71,7 @@ class HelmApp : Application() {
         tilt = com.xterra.helm.system.TiltRepository(this, settings)
         lora = com.xterra.helm.lora.LoraRepository(this)
         nav = com.xterra.helm.nav.route.NavRepository(this)
+        places = com.xterra.helm.nav.route.PlacesStore(this).also { it.start() }
         vnc = com.xterra.helm.system.VncManager()
         rpmVol = com.xterra.helm.media.RpmVolume(this).also { it.start() }
         // Kick the always-on vehicle service (CAN poll + reverse watch).
